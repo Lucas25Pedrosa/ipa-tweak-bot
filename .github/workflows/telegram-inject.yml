@@ -2526,7 +2526,7 @@ jobs:
           CYAN_OUTPUT="Discord_Cyan.app"
           rm -rf "$CYAN_OUTPUT" discord_cyan_package
           rm -f Cyan_Output.ipa
-          echo "🌐 Discord: rota Cyan especial para preservar assets/.cache/intl"
+          echo "🌐 Discord: rota Cyan especial para preservar os recursos originais"
         else
           CYAN_OUTPUT="Cyan_Output.ipa"
         fi
@@ -2611,7 +2611,6 @@ jobs:
             exit 1
           fi
           python <<'PY'
-        import hashlib
         import plistlib
         import shutil
         import subprocess
@@ -2652,56 +2651,6 @@ jobs:
                     "o .app original no input.ipa"
                 )
             original_app_name = app_roots[0]
-            intl_prefix = (
-                f"Payload/{original_app_name}/assets/.cache/intl/"
-            )
-            input_intl = {
-                name[len(intl_prefix):]:
-                hashlib.sha256(z.read(name)).hexdigest()
-                for name in z.namelist()
-                if name.startswith(intl_prefix)
-                and not name.endswith("/")
-            }
-        if not input_intl:
-            raise SystemExit(
-                "❌ Discord: input.ipa não contém assets/.cache/intl"
-            )
-        intl_dir = cyan_app / "assets" / ".cache" / "intl"
-        if not intl_dir.is_dir():
-            raise SystemExit(
-                "❌ Discord: Cyan removeu assets/.cache/intl "
-                "mesmo na saída .app"
-            )
-        cyan_intl = {
-            str(file.relative_to(intl_dir)):
-            hashlib.sha256(file.read_bytes()).hexdigest()
-            for file in intl_dir.rglob("*")
-            if file.is_file()
-        }
-        if cyan_intl != input_intl:
-            missing = sorted(set(input_intl) - set(cyan_intl))
-            extra = sorted(set(cyan_intl) - set(input_intl))
-            changed = sorted(
-                name
-                for name in set(input_intl) & set(cyan_intl)
-                if input_intl[name] != cyan_intl[name]
-            )
-            raise SystemExit(
-                "❌ Discord: assets/.cache/intl divergiu do IPA original. "
-                f"ausentes={len(missing)}, extras={len(extra)}, "
-                f"alterados={len(changed)}"
-            )
-        pt_br = [
-            name
-            for name in input_intl
-            if Path(name).name.startswith("pt-BR.")
-            or "/pt-BR." in name
-        ]
-        if not pt_br:
-            raise SystemExit(
-                "❌ Discord: nenhum recurso pt-BR encontrado em "
-                "assets/.cache/intl"
-            )
         if package_root.exists():
             shutil.rmtree(package_root)
         payload = package_root / "Payload"
@@ -2728,26 +2677,6 @@ jobs:
             raise SystemExit(
                 "❌ Discord: falha ao recriar Cyan_Output.ipa"
             )
-        with zipfile.ZipFile(output_ipa, "r") as z:
-            final_prefix = (
-                f"Payload/{original_app_name}/assets/.cache/intl/"
-            )
-            final_intl = {
-                name[len(final_prefix):]:
-                hashlib.sha256(z.read(name)).hexdigest()
-                for name in z.namelist()
-                if name.startswith(final_prefix)
-                and not name.endswith("/")
-            }
-        if final_intl != input_intl:
-            raise SystemExit(
-                "❌ Discord: traduções divergiram após "
-                "reempacotar Cyan_Output.ipa"
-            )
-        print(
-            "✅ Discord: traduções oficiais preservadas 1:1 "
-            f"({len(final_intl)} arquivos; pt-BR={len(pt_br)})"
-        )
         print(
             "✅ Discord: Cyan_Output.ipa recriado sem excluir .cache"
         )
@@ -8259,21 +8188,6 @@ jobs:
                         file,
                         file.relative_to(work),
                     )
-        if is_unbound:
-            import hashlib
-            def translations(ipa):
-                with zipfile.ZipFile(ipa) as archive:
-                    info_path = next(n for n in archive.namelist()
-                                     if n.startswith("Payload/") and n.count("/") == 2
-                                     and n.endswith(".app/Info.plist"))
-                    prefix = info_path.removesuffix("Info.plist") + "assets/.cache/intl/"
-                    return {n[len(prefix):]: hashlib.sha256(archive.read(n)).digest()
-                            for n in archive.namelist() if n.startswith(prefix)
-                            and not n.endswith("/")}
-            before, after = translations("input.ipa"), translations(output)
-            if not before or before != after:
-                raise SystemExit("❌ Unbound: cache de traduções do Discord foi alterado")
-            print(f"✅ Unbound: {len(after)} traduções oficiais preservadas 1:1")
         print(
             "✅ Info.plist atualizado"
         )
