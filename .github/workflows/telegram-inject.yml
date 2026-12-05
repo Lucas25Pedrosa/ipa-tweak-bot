@@ -2421,7 +2421,7 @@ jobs:
         fi
         rm -f Swiftgram_ModClient_Cyan.ipa
         echo "💉 Swiftgram + Lead: Cyan recebe apenas o ModClient Patch"
-        echo "ℹ️ Lead.dylib em LC_LOAD_WEAK_DYLIB no principal e em todas as extensões"
+        echo "ℹ️ Lead em LC_LOAD_WEAK_DYLIB no app, NSE e share compatível"
         cyan \
           -i Layout_Output.ipa \
           -o Swiftgram_ModClient_Cyan.ipa \
@@ -2442,7 +2442,7 @@ jobs:
         from pathlib import Path
         PATCH_NAME = "SwiftgramPro.dylib"
         PATCH_LOAD = "@rpath/" + PATCH_NAME
-        LEAD_LOAD = "@rpath/Lead.dylib"
+        LEAD_LOAD = "@executable_path/Frameworks/Lead.dylib"
         LC_LOAD_WEAK_DYLIB = 0x80000018
         LC_LOAD_DYLIB = 0xC
         def digest(path):
@@ -2489,7 +2489,7 @@ jobs:
             patch = frameworks / PATCH_NAME
             source = Path("addons/swiftgram/dylib") / PATCH_NAME
             lead = frameworks / "Lead.dylib"
-            lead_source = Path("addons/telegram/lead/experimental/Lead.dylib")
+            lead_source = Path("addons/telegram/lead/ptbr-2.0.4/Lead.dylib")
             if not patch.is_file() or (app / PATCH_NAME).exists():
                 raise SystemExit("❌ Swiftgram + Lead: patch deve existir somente em Frameworks/")
             if not lead.is_file() or (frameworks / "LeadPTBR.dylib").exists():
@@ -2511,7 +2511,12 @@ jobs:
             if any("SwiftgramCrack.dylib" in name or "blatantsPatch.dylib" in name for _, name in main_loads):
                 raise SystemExit("❌ Swiftgram + Lead: patch antigo ou blatant ainda ligado")
             notification_services = 0
-            nse_lead_load = "@rpath/Lead.dylib"
+            nse_lead_load = "@executable_path/../../Frameworks/Lead.dylib"
+            swiftgram_share_fix = any(
+                (framework / framework.name.removesuffix(".framework")).is_file()
+                and b"sgSignalForImageItemProvider" in (framework / framework.name.removesuffix(".framework")).read_bytes()
+                for framework in frameworks.glob("*UIFramework.framework")
+            )
             for directory in ("PlugIns", "Extensions"):
                 for extension in (app / directory).glob("*.appex"):
                     ext_info = plistlib.loads((extension / "Info.plist").read_bytes())
@@ -2522,18 +2527,19 @@ jobs:
                     if any(Path(name).name in (PATCH_NAME, "LeadPTBR.dylib") for _, name in ext_loads):
                         raise SystemExit(f"❌ Swiftgram + Lead: ModClient/PT-BR indevido na extensão {extension.name}")
                     is_nse = ext_info.get("NSExtension", {}).get("NSExtensionPointIdentifier") == "com.apple.usernotifications.service"
+                    is_share = ext_info.get("NSExtension", {}).get("NSExtensionPointIdentifier") == "com.apple.share-services" and swiftgram_share_fix
                     if is_nse:
                         notification_services += 1
+                    if is_nse or is_share:
                         if ext_loads.count((LC_LOAD_WEAK_DYLIB, nse_lead_load)) != 1 or sum(Path(name).name == "Lead.dylib" for _, name in ext_loads) != 1:
-                            raise SystemExit(f"❌ Swiftgram + Lead: carregamento Lead inválido na NSE {extension.name}")
-                    else:
-                        if ext_loads.count((LC_LOAD_WEAK_DYLIB, nse_lead_load)) != 1 or sum(Path(name).name == "Lead.dylib" for _, name in ext_loads) != 1:
-                            raise SystemExit(f"❌ Swiftgram + Lead: Lead obrigatório ausente em {extension.name}")
+                            raise SystemExit(f"❌ Swiftgram + Lead: carregamento Lead inválido na NSE/share {extension.name}")
+                    elif any(Path(name).name == "Lead.dylib" for _, name in ext_loads):
+                        raise SystemExit(f"❌ Swiftgram + Lead: Lead indevida na extensão reservada ao ZX {extension.name}")
             if not notification_services:
                 raise SystemExit("❌ Swiftgram + Lead: nenhuma Notification Service Extension encontrada")
             print("✅ Swiftgram + Lead: ModClient intacto em Frameworks/")
             print("✅ Swiftgram + Lead: SwiftgramPro apenas no principal; Lead oficial intacta")
-            print(f"✅ Swiftgram + Lead: Lead em todas as extensões, incluindo {notification_services} NSE(s)")
+            print(f"✅ Swiftgram + Lead: Lead em {notification_services} NSE(s) e share compatível={swiftgram_share_fix}")
         finally:
             shutil.rmtree(work, ignore_errors=True)
         PY
