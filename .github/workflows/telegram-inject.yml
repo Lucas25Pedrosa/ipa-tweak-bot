@@ -55,6 +55,8 @@ jobs:
         test -f private-core/scripts/zx_compat_patch.py
         test -f private-core/scripts/ipapatch_selective.py
         test -f private-core/scripts/validate_lead_layout.py
+        test -f private-core/scripts/validate_lead_204_selective.py
+        test -f private-core/addons/telegram/lead/ptbr-2.0.4/Lead.dylib
         test -f private-core/addons/shared/zx-compat/dylib/zxPluginsInject.dylib
         test -f private-core/addons/shared/zx-compat/framework/CydiaSubstrate.framework.zip
         echo "✅ Bot-Injector-Core acessado com sucesso"
@@ -1946,17 +1948,18 @@ jobs:
             "extensão seguirá para IPA Patch plugins-only"
         )
         PY
-    - name: Inject Lead official 2.0.3 experimental all-extensions layout
+    - name: Inject Lead 2.0.4 PT-BR selective official layout
       if: ${{ steps.private_input.outputs.processing_route == 'standard' && steps.prepare.outputs.addon_name == 'Lead' && (steps.prepare.outputs.bundle_id == 'ph.telegra.Telegraph' || steps.prepare.outputs.bundle_id == 'app.swiftgram.ios') }}
       env:
         BUNDLE_ID: ${{ steps.prepare.outputs.bundle_id }}
       run: |
-        echo "🧪 Lead oficial 2.0.3: teste de mensagens apagadas, formula completa"
+        echo "🧪 Lead 2.0.4 PT-BR: injeção seletiva oficial + IPA Patch nas demais extensões"
         rm -rf lead_developer_work
         rm -f Layout_Output.ipa
         unzip -q input.ipa -d lead_developer_work
         python <<'PY'
         import hashlib
+        import json
         import os
         import plistlib
         import shutil
@@ -1984,16 +1987,19 @@ jobs:
         ]
         lead_sources = [p for p in inject_paths if p.name == "Lead.dylib"]
         if len(lead_sources) != 1 or any(p.name == "LeadPTBR.dylib" for p in inject_paths):
-            raise SystemExit("❌ Lead 2.0.3: esperado um único Lead.dylib sem complemento")
+            raise SystemExit("❌ Lead 2.0.4: esperado um único Lead.dylib sem complemento")
         lead_source = lead_sources[0]
         if not lead_source.is_file():
-            raise SystemExit("❌ Lead 2.0.3: biblioteca de origem ausente")
+            raise SystemExit("❌ Lead 2.0.4: biblioteca de origem ausente")
         source_bytes = lead_source.read_bytes()
         source_sha256 = hashlib.sha256(source_bytes).hexdigest()
-        expected_sha256 = "6fa3c3d9c501e575ccb971ffadacb754a2870844df27c36bb3e6b71944b7d290"
+        selected_addon = json.loads(Path("selected_addon.json").read_text(encoding="utf-8"))
+        expected_sha256 = next((str(item.get("sha256", "")).lower() for item in selected_addon.get("files", []) if item.get("action") == "inject" and Path(item.get("path", "")).name == "Lead.dylib"), "")
+        if len(expected_sha256) != 64 or any(ch not in "0123456789abcdef" for ch in expected_sha256):
+            raise SystemExit("❌ Lead: SHA-256 aprovado ausente da receita")
         if source_sha256 != expected_sha256:
-            raise SystemExit("❌ Lead 2.0.3: SHA-256 diferente da versão oficial do experimento")
-        print("✅ Binário oficial Lead 2.0.3 validado por SHA-256")
+            raise SystemExit("❌ Lead 2.0.4: SHA-256 diferente da versão oficial do experimento")
+        print("✅ Binário oficial Lead 2.0.4 validado por SHA-256")
         apps = sorted(PAYLOAD.glob("*.app"))
         if len(apps) != 1:
             raise SystemExit(
@@ -2022,10 +2028,10 @@ jobs:
         frameworks.mkdir(exist_ok=True)
         lead_destination = frameworks / INTERNAL_DYLIB_NAME
         if (frameworks / "LeadPTBR.dylib").exists():
-            raise SystemExit("❌ Lead 2.0.3: IPA de entrada já contém complemento PT-BR antigo")
+            raise SystemExit("❌ Lead 2.0.4: IPA de entrada já contém complemento PT-BR antigo")
         shutil.copy2(lead_source, lead_destination)
         if hashlib.sha256(lead_destination.read_bytes()).hexdigest() != source_sha256:
-            raise SystemExit("❌ Lead 2.0.3: erro na cópia")
+            raise SystemExit("❌ Lead 2.0.4: erro na cópia")
         LC_SEGMENT_64 = 0x19
         LC_LOAD_DYLIB = 0xC
         LC_LOAD_WEAK_DYLIB = 0x80000018
@@ -2269,8 +2275,8 @@ jobs:
             print(
                 f"✅ {binary.name} -> {load_path}"
             )
-        MAIN_LOAD = "@rpath/Lead.dylib"
-        EXTENSION_LOAD = "@rpath/Lead.dylib"
+        MAIN_LOAD = "@executable_path/Frameworks/Lead.dylib"
+        EXTENSION_LOAD = "@executable_path/../../Frameworks/Lead.dylib"
         try:
             patch_binary(
                 main_executable,
@@ -2281,9 +2287,19 @@ jobs:
                 f"❌ Lead 2.0 principal: {exc}"
             )
         if any("LeadPTBR.dylib" in name for name in linked_dylibs(bytearray(main_executable.read_bytes()))):
-            raise SystemExit("❌ Lead 2.0.3: executável ainda carrega LeadPTBR.dylib antiga")
+            raise SystemExit("❌ Lead 2.0.4: executável ainda carrega LeadPTBR.dylib antiga")
         notification_services = []
-        all_extensions = []
+        lead_extensions = []
+        zx_extensions = []
+        def swiftgram_share_fix_supported():
+            if EXPECTED_BUNDLE_ID != "app.swiftgram.ios":
+                return False
+            for framework in frameworks.glob("*UIFramework.framework"):
+                binary = framework / framework.name.removesuffix(".framework")
+                if binary.is_file() and b"sgSignalForImageItemProvider" in binary.read_bytes():
+                    return True
+            return False
+        swiftgram_share_fix = swiftgram_share_fix_supported()
         for directory_name in (
             "PlugIns",
             "Extensions",
@@ -2331,18 +2347,25 @@ jobs:
                         "❌ Lead 2.0: executável da extensão "
                         f"ausente em {extension.name}"
                     )
-                try:
-                    patch_binary(
-                        extension_executable,
-                        EXTENSION_LOAD,
-                    )
-                except InjectError as exc:
-                    raise SystemExit(
-                        "❌ Lead 2.0 extensão "
-                        f"{extension.name}: {exc}"
-                    )
-                all_extensions.append(extension)
-                if extension_point == "com.apple.usernotifications.service":
+                is_nse = extension_point == "com.apple.usernotifications.service"
+                is_share = extension_point == "com.apple.share-services" and swiftgram_share_fix
+                if is_nse or is_share:
+                    try:
+                        patch_binary(
+                            extension_executable,
+                            EXTENSION_LOAD,
+                        )
+                    except InjectError as exc:
+                        raise SystemExit(
+                            "❌ Lead 2.0 extensão "
+                            f"{extension.name}: {exc}"
+                        )
+                    lead_extensions.append(extension)
+                else:
+                    if any(Path(dep).name == "Lead.dylib" for dep in linked_dylibs(bytearray(extension_executable.read_bytes()))):
+                        raise SystemExit(f"❌ Lead indevida em extensão reservada ao ZX: {extension.name}")
+                    zx_extensions.append(extension)
+                if is_nse:
                     notification_services.append(extension)
         if not notification_services:
             raise SystemExit(
@@ -2350,10 +2373,10 @@ jobs:
                 "Service Extension encontrada"
             )
         formula_label = (
-            f"app principal + {len(all_extensions)} extensões (incluindo {len(notification_services)} NSE)"
+            f"principal + {len(lead_extensions)} extensões Lead (NSE={len(notification_services)}, share-fix={swiftgram_share_fix}); {len(zx_extensions)} extensões ZX"
         )
         print(
-            "✅ Lead 2.0.3 oficial experimental copiado como "
+            "✅ Lead 2.0.4 oficial experimental copiado como "
             "Frameworks/Lead.dylib"
         )
         print(
@@ -2361,7 +2384,7 @@ jobs:
             f"{formula_label}"
         )
         print(
-            "✅ ZX via IPA Patch all; Lead.bundle e framework via Core"
+            "✅ ZX via IPA Patch plugins-selective; Lead.bundle e framework via Core"
         )
         print(
             f"✅ SHA-256 Lead.dylib: {source_sha256}"
