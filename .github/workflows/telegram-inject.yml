@@ -10847,7 +10847,12 @@ jobs:
             if any(n.endswith(("/SwiftgramCrack.dylib", "/blatantsPatch.dylib", "/SwiftgramTelegramModClientPatch.dylib")) and n.startswith(root) for n in names):
                 raise SystemExit("❌ Swiftgram: biblioteca antiga ou blatant indevidamente no IPA")
             notification_services = 0
-            nse_lead_load = "@rpath/Lead.dylib"
+            nse_lead_load = "@executable_path/../../Frameworks/Lead.dylib"
+            swiftgram_share_fix = any(
+                n.endswith("UIFramework.framework/" + n.rsplit("/", 1)[-1].removesuffix(".framework"))
+                and b"sgSignalForImageItemProvider" in z.read(n)
+                for n in names if "UIFramework.framework/" in n
+            )
             for ext_info_path in names:
                 if not ext_info_path.startswith((root + "PlugIns/", root + "Extensions/")) or not ext_info_path.endswith(".appex/Info.plist"):
                     continue
@@ -10861,28 +10866,32 @@ jobs:
                     raise SystemExit(f"❌ Swiftgram: ModClient/PT-BR foi injetado na extensão {extension}")
                 is_nse = ext_info.get("NSExtension", {}).get("NSExtensionPointIdentifier") == "com.apple.usernotifications.service"
                 if ADDON == "Lead":
+                    is_share = ext_info.get("NSExtension", {}).get("NSExtensionPointIdentifier") == "com.apple.share-services" and swiftgram_share_fix
                     if is_nse:
                         notification_services += 1
-                    if ext_loads.count((LC_LOAD_WEAK_DYLIB, nse_lead_load)) != 1 or sum(Path(name).name == "Lead.dylib" for _, name in ext_loads) != 1:
-                        raise SystemExit(f"❌ Swiftgram + Lead: extensão sem o carregamento Lead correto: {extension}")
+                    if is_nse or is_share:
+                        if ext_loads.count((LC_LOAD_WEAK_DYLIB, nse_lead_load)) != 1 or sum(Path(name).name == "Lead.dylib" for _, name in ext_loads) != 1:
+                            raise SystemExit(f"❌ Swiftgram + Lead: NSE/share sem carregamento Lead correto: {extension}")
+                    elif any(Path(name).name == "Lead.dylib" for _, name in ext_loads):
+                        raise SystemExit(f"❌ Swiftgram + Lead: Lead indevida na extensão reservada ao ZX: {extension}")
                 elif any(Path(name).name == "Lead.dylib" for _, name in ext_loads):
                     raise SystemExit(f"❌ Swiftgram: Lead indevido na extensão {extension}")
             if ADDON == "Lead":
                 if not notification_services:
                     raise SystemExit("❌ Swiftgram + Lead: nenhuma Notification Service Extension validada")
                 lead = root + "Frameworks/Lead.dylib"
-                if lead not in names or "@rpath/Lead.dylib" not in [name for _, name in main_loads]:
+                if lead not in names or "@executable_path/Frameworks/Lead.dylib" not in [name for _, name in main_loads]:
                     raise SystemExit("❌ Swiftgram + Lead: biblioteca ou dependência ausente")
-                source_lead = Path("addons/telegram/lead/experimental/Lead.dylib")
+                source_lead = Path("addons/telegram/lead/ptbr-2.0.4/Lead.dylib")
                 if root + "Frameworks/LeadPTBR.dylib" in names:
                     raise SystemExit("❌ Swiftgram + Lead: complemento PT-BR antigo encontrado")
                 if any("LeadPTBR.dylib" in name for _, name in main_loads):
                     raise SystemExit("❌ Swiftgram + Lead: carga PT-BR antiga encontrada")
                 if hashlib.sha256(z.read(lead)).digest() != hashlib.sha256(source_lead.read_bytes()).digest():
-                    raise SystemExit("❌ Swiftgram + Lead: Lead 2.0.3 não corresponde à versão aprovada")
+                    raise SystemExit("❌ Swiftgram + Lead: Lead 2.0.4 PT-BR não corresponde à versão aprovada")
         print("✅ Swiftgram: V5 + V6-F aplicados sobre o Final.ipa")
         print("✅ Swiftgram: SwiftgramPro.dylib corresponde à V6-F aprovada")
-        print("✅ Swiftgram: ModClient só no principal; Lead em todas as extensões para experimento")
+        print("✅ Swiftgram: ModClient só no principal; Lead na NSE/share e ZX nas demais extensões")
         print(f"✅ Swiftgram: addon {ADDON}, V5={len(expected_v5.changed_offsets)} bytes, V6 hash={expected_v6.sha256}")
         PY
     - name: Validate selective IPA Patch final layout
@@ -10892,12 +10901,12 @@ jobs:
           --input Final.ipa \
           --metadata .ipapatch_selective_meta.json \
           --bundle-id "${{ steps.prepare.outputs.bundle_id }}"
-    - name: Validate Lead 2.0.3 official full experimental layout
+    - name: Validate Lead 2.0.4 PT-BR selective official + ZX layout
       if: ${{ steps.private_input.outputs.processing_route == 'standard' && steps.prepare.outputs.addon_name == 'Lead' && (steps.prepare.outputs.bundle_id == 'ph.telegra.Telegraph' || steps.prepare.outputs.bundle_id == 'app.swiftgram.ios') }}
       run: |
-        python private-core/scripts/validate_lead_experiment.py \
+        python private-core/scripts/validate_lead_204_selective.py \
           --ipa Final.ipa \
-          --source-dylib addons/telegram/lead/experimental/Lead.dylib \
+          --addon selected_addon.json \
           --bundle-id "${{ steps.prepare.outputs.bundle_id }}" \
           --selective-metadata .ipapatch_selective_meta.json
     - name: Validate RustTikTok final layout
