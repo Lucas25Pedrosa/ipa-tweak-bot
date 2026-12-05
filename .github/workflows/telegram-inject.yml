@@ -52,6 +52,8 @@ jobs:
         test -f private-core/scripts/postprocess_impl.py
         test -f private-core/scripts/swiftgram_v6.py
         test -f private-core/addons/swiftgram/dylib/SwiftgramPro.dylib
+        test -f private-core/addons/swiftgram/lead/dylib/SwiftgramPro.dylib
+        test -f private-core/addons/swiftgram/lead/bundle/Lead.bundle.zip
         test -f private-core/scripts/zx_compat_patch.py
         test -f private-core/scripts/ipapatch_selective.py
         test -f private-core/scripts/validate_lead_layout.py
@@ -2010,14 +2012,30 @@ jobs:
         source_bytes = lead_source.read_bytes()
         source_sha256 = hashlib.sha256(source_bytes).hexdigest()
         selected_addon = json.loads(Path("selected_addon.json").read_text(encoding="utf-8"))
-        if EXPECTED_BUNDLE_ID == "ph.telegra.Telegraph":
-            files = selected_addon.get("files", [])
-            if len(files) != 1 or files[0].get("action") != "inject" or Path(files[0].get("path", "")).name != "Lead.dylib":
-                raise SystemExit("❌ Telegram Lead 1:1: addons.json deve fornecer somente Lead.dylib")
-            if not selected_addon.get("ipapatch") or selected_addon.get("ipapatch_mode") != "plugins-selective" or selected_addon.get("remove_extensions"):
-                raise SystemExit("❌ Telegram Lead 1:1: esperado IPA Patch seletivo sem remoção de extensões")
-            if selected_addon.get("ipapatch_plugins", {}).get("exclude_loaded_dylibs") != ["Lead.dylib"]:
-                raise SystemExit("❌ Telegram Lead 1:1: exclusão seletiva da Lead ausente ou divergente")
+        is_swiftgram = EXPECTED_BUNDLE_ID == "app.swiftgram.ios"
+        files = selected_addon.get("files", [])
+        expected_files = {("addons/telegram/lead/dylib/Lead.dylib", "inject")}
+        if is_swiftgram:
+            expected_files.update({
+                ("addons/swiftgram/lead/dylib/SwiftgramPro.dylib", "inject"),
+                ("addons/swiftgram/lead/bundle/Lead.bundle.zip", "bundle"),
+            })
+        if len(files) != len(expected_files) or {(f.get("path"), f.get("action")) for f in files} != expected_files:
+            raise SystemExit("❌ Lead 1:1: componentes da receita divergentes")
+        if not selected_addon.get("ipapatch") or selected_addon.get("ipapatch_mode") != "plugins-selective" or selected_addon.get("remove_extensions"):
+            raise SystemExit("❌ Lead 1:1: esperado IPA Patch seletivo sem remoção de extensões")
+        if selected_addon.get("ipapatch_plugins", {}).get("exclude_loaded_dylibs") != ["Lead.dylib"]:
+            raise SystemExit("❌ Lead 1:1: exclusão seletiva da Lead ausente ou divergente")
+        if len(inject_paths) != (2 if is_swiftgram else 1):
+            raise SystemExit("❌ Lead: quantidade de dylibs divergente")
+        if is_swiftgram:
+            pro_entry = next(f for f in files if Path(f["path"]).name == "SwiftgramPro.dylib")
+            pro_source = Path(pro_entry["path"])
+            pro_hash = str(pro_entry.get("sha256", "")).lower()
+            if pro_source not in inject_paths or not pro_source.is_file() or hashlib.sha256(pro_source.read_bytes()).hexdigest() != pro_hash:
+                raise SystemExit("❌ SwiftgramPro: fonte ou SHA-256 divergente")
+            if not (Path("prepared/bundles/Lead.bundle") / "langs.json").is_file():
+                raise SystemExit("❌ Swiftgram: Lead.bundle ausente ou inválido")
         expected_sha256 = next((str(item.get("sha256", "")).lower() for item in selected_addon.get("files", []) if item.get("action") == "inject" and Path(item.get("path", "")).name == "Lead.dylib"), "")
         if len(expected_sha256) != 64 or any(ch not in "0123456789abcdef" for ch in expected_sha256):
             raise SystemExit("❌ Lead: SHA-256 aprovado ausente da receita")
@@ -2200,7 +2218,7 @@ jobs:
                     + sizeofcmds
                 )
             )
-        def add_dylib(data, path):
+        def add_dylib(data, path, load_command=LC_LOAD_WEAK_DYLIB):
             name = path.encode() + b"\0"
             size = (
                 24
@@ -2209,7 +2227,7 @@ jobs:
             ) & ~7
             command = struct.pack(
                 "<IIIIII",
-                LC_LOAD_WEAK_DYLIB,
+                load_command,
                 size,
                 24,
                 2,
@@ -2251,61 +2269,45 @@ jobs:
                     ncmds + 1,
                     sizeofcmds + size,
                 )
-        def patch_binary(
-            binary,
-            load_path,
-            dylib_name=INTERNAL_DYLIB_NAME,
-        ):
-            data = bytearray(
-                binary.read_bytes()
-            )
-            check_decrypted(
-                data,
-                binary,
-            )
-            existing = linked_dylibs(data)
-            dylib_existing = [
-                dependency
-                for dependency in existing
-                if Path(dependency).name.lower()
-                == dylib_name.lower()
-            ]
-            if dylib_existing:
-                if load_path not in dylib_existing:
-                    raise InjectError(
-                        f"{dylib_name} já está ligado por um caminho "
-                        f"diferente: {dylib_existing}"
-                    )
-                print(
-                    f"ℹ️ {binary.name}: {dylib_name} já ligado corretamente"
-                )
+        def patch_binary(binary, load_path, target_name=INTERNAL_DYLIB_NAME,
+                         load_command=LC_LOAD_WEAK_DYLIB):
+            data = bytearray(binary.read_bytes())
+            check_decrypted(data, binary)
+            def matching_loads(raw):
+                result = []
+                for base, _ in slices(raw):
+                    _, _, commands = load_commands(raw, base)
+                    result.append([(cmd, dylib_name(raw, offset))
+                                   for cmd, offset, _ in commands
+                                   if cmd in DYLIB_COMMANDS
+                                   and Path(dylib_name(raw, offset)).name.lower() == target_name.lower()])
+                return result
+            expected = [(load_command, load_path)]
+            existing = matching_loads(data)
+            if all(loads == expected for loads in existing):
+                print(f"ℹ️ {binary.name}: {target_name} já ligado corretamente")
                 return
-            add_dylib(
-                data,
-                load_path,
-            )
+            if any(existing):
+                raise InjectError(f"{target_name}: carregamento divergente ou duplicado: {existing}")
+            add_dylib(data, load_path, load_command)
+            if not all(loads == expected for loads in matching_loads(data)):
+                raise InjectError(f"load não persistiu em {binary}")
             mode = binary.stat().st_mode
             binary.write_bytes(data)
             binary.chmod(mode)
-            final = linked_dylibs(
-                bytearray(
-                    binary.read_bytes()
-                )
-            )
-            if load_path not in final:
-                raise InjectError(
-                    f"load não persistiu em {binary}"
-                )
-            print(
-                f"✅ {binary.name} -> {load_path}"
-            )
+            print(f"✅ {binary.name} -> {load_path} (0x{load_command:x})")
         MAIN_LOAD = "@executable_path/Frameworks/Lead.dylib"
         EXTENSION_LOAD = "@executable_path/../../Frameworks/Lead.dylib"
         try:
-            patch_binary(
-                main_executable,
-                MAIN_LOAD,
-            )
+            if is_swiftgram:
+                pro_destination = frameworks / "SwiftgramPro.dylib"
+                shutil.copy2(pro_source, pro_destination)
+                if hashlib.sha256(pro_destination.read_bytes()).hexdigest() != pro_hash:
+                    raise InjectError("SwiftgramPro: erro na cópia")
+                patch_binary(main_executable, "@rpath/SwiftgramPro.dylib",
+                             "SwiftgramPro.dylib", LC_LOAD_DYLIB)
+                print(f"✅ SwiftgramPro oficial SHA-256 {pro_hash}; strong load principal")
+            patch_binary(main_executable, MAIN_LOAD)
         except InjectError as exc:
             raise SystemExit(
                 f"❌ Lead 2.0 principal: {exc}"
@@ -2371,6 +2373,9 @@ jobs:
                         "❌ Lead 2.0: executável da extensão "
                         f"ausente em {extension.name}"
                     )
+                if any(Path(dep).name in ("SwiftgramPro.dylib", "LeadPTBR.dylib")
+                       for dep in linked_dylibs(bytearray(extension_executable.read_bytes()))):
+                    raise SystemExit(f"❌ Dylib indevida na extensão {extension.name}")
                 is_nse = extension_point == "com.apple.usernotifications.service"
                 is_share = extension_point == "com.apple.share-services" and swiftgram_share_fix
                 if is_nse or is_share:
@@ -2411,7 +2416,7 @@ jobs:
         if EXPECTED_BUNDLE_ID == "ph.telegra.Telegraph":
             print("✅ Telegram 1:1: somente Lead.dylib PT-BR + IPA Patch seletivo")
         else:
-            print("✅ Swiftgram: recursos adicionais conforme addons.json")
+            print("✅ Swiftgram 1:1: Lead weak, SwiftgramPro strong, bundle conforme addons.json")
         print(
             f"✅ SHA-256 Lead.dylib: {source_sha256}"
         )
@@ -2425,158 +2430,6 @@ jobs:
           exit 1
         fi
         echo "✅ Lead PT-BR: Layout_Output.ipa pronto"
-    - name: Inject Swiftgram ModClient Patch with Cyan
-      if: ${{ steps.private_input.outputs.processing_route == 'standard' && steps.prepare.outputs.bundle_id == 'app.swiftgram.ios' && steps.prepare.outputs.addon_name == 'Lead' }}
-      run: |
-        mapfile -t INJECT_FILES < inject_files.txt
-        PATCH_NAME="SwiftgramPro.dylib"
-        PATCH_FILES=()
-        for FILE in "${INJECT_FILES[@]}"; do
-          if [ "$(basename "$FILE")" = "$PATCH_NAME" ]; then
-            PATCH_FILES+=("$FILE")
-          fi
-        done
-        if [ "${#PATCH_FILES[@]}" -ne 1 ]; then
-          echo "❌ Swiftgram + Lead: esperava exatamente uma $PATCH_NAME"
-          exit 1
-        fi
-        PATCH_FILE="${PATCH_FILES[0]}"
-        if [ ! -f "$PATCH_FILE" ] || [ ! -f Layout_Output.ipa ]; then
-          echo "❌ Swiftgram + Lead: patch ou Layout_Output.ipa ausente"
-          exit 1
-        fi
-        rm -f Swiftgram_ModClient_Cyan.ipa
-        echo "💉 Swiftgram + Lead: Cyan recebe apenas o ModClient Patch"
-        echo "ℹ️ Lead em LC_LOAD_WEAK_DYLIB no app, NSE e share compatível"
-        cyan \
-          -i Layout_Output.ipa \
-          -o Swiftgram_ModClient_Cyan.ipa \
-          -u \
-          -w \
-          -f "$PATCH_FILE" \
-          --overwrite
-        if [ ! -f Swiftgram_ModClient_Cyan.ipa ]; then
-          echo "❌ Swiftgram + Lead: Cyan não gerou o IPA"
-          exit 1
-        fi
-        python <<'PY'
-        import hashlib
-        import json
-        import plistlib
-        import shutil
-        import struct
-        import zipfile
-        from pathlib import Path
-        PATCH_NAME = "SwiftgramPro.dylib"
-        PATCH_LOAD = "@rpath/" + PATCH_NAME
-        LEAD_LOAD = "@executable_path/Frameworks/Lead.dylib"
-        LC_LOAD_WEAK_DYLIB = 0x80000018
-        LC_LOAD_DYLIB = 0xC
-        def digest(path):
-            return hashlib.sha256(path.read_bytes()).hexdigest()
-        def loads(binary):
-            raw = binary.read_bytes()
-            if len(raw) < 32 or struct.unpack_from("<I", raw, 0)[0] != 0xFEEDFACF:
-                raise SystemExit(f"❌ Swiftgram: Mach-O principal inválido: {binary}")
-            count, size = struct.unpack_from("<II", raw, 16)
-            pos = 32
-            end = pos + size
-            if end > len(raw):
-                raise SystemExit("❌ Swiftgram: load commands fora do executável")
-            found = []
-            for _ in range(count):
-                if pos + 8 > end:
-                    raise SystemExit("❌ Swiftgram: load command truncado")
-                cmd, cmdsize = struct.unpack_from("<II", raw, pos)
-                if cmdsize < 8 or pos + cmdsize > end:
-                    raise SystemExit("❌ Swiftgram: cmdsize inválido")
-                if cmd in (LC_LOAD_DYLIB, LC_LOAD_WEAK_DYLIB):
-                    string_off = struct.unpack_from("<I", raw, pos + 8)[0]
-                    if not 8 <= string_off < cmdsize:
-                        raise SystemExit("❌ Swiftgram: dylib name offset inválido")
-                    name = raw[pos + string_off:pos + cmdsize].split(b"\0", 1)[0].decode()
-                    found.append((cmd, name))
-                pos += cmdsize
-            return found
-        work = Path("swiftgram_modclient_cyan_validate")
-        if work.exists():
-            shutil.rmtree(work)
-        work.mkdir()
-        try:
-            with zipfile.ZipFile("Swiftgram_ModClient_Cyan.ipa") as z:
-                z.extractall(work)
-            apps = sorted((work / "Payload").glob("*.app"))
-            if len(apps) != 1:
-                raise SystemExit("❌ Swiftgram + Lead: app principal ambíguo")
-            app = apps[0]
-            info = plistlib.loads((app / "Info.plist").read_bytes())
-            if info.get("CFBundleIdentifier") != "app.swiftgram.ios":
-                raise SystemExit("❌ Swiftgram + Lead: bundle incorreto")
-            frameworks = app / "Frameworks"
-            patch = frameworks / PATCH_NAME
-            source = Path("addons/swiftgram/dylib") / PATCH_NAME
-            lead = frameworks / "Lead.dylib"
-            selected_addon = json.loads(Path("selected_addon.json").read_text(encoding="utf-8"))
-            lead_sources = [Path(f["path"]) for f in selected_addon.get("files", [])
-                            if f.get("action") == "inject" and Path(f.get("path", "")).name == "Lead.dylib"]
-            if len(lead_sources) != 1 or not lead_sources[0].is_file():
-                raise SystemExit("❌ Swiftgram + Lead: fonte da Lead ausente ou ambígua no addons.json")
-            lead_source = lead_sources[0]
-            if not patch.is_file() or (app / PATCH_NAME).exists():
-                raise SystemExit("❌ Swiftgram + Lead: patch deve existir somente em Frameworks/")
-            if not lead.is_file() or (frameworks / "LeadPTBR.dylib").exists():
-                raise SystemExit("❌ Swiftgram + Lead: Lead ausente ou tradução antiga encontrada")
-            if digest(patch) != digest(source) or digest(lead) != digest(lead_source):
-                raise SystemExit("❌ Swiftgram + Lead: uma das bibliotecas foi alterada pelo Cyan")
-            executable = info.get("CFBundleExecutable")
-            if not executable:
-                raise SystemExit("❌ Swiftgram + Lead: CFBundleExecutable ausente")
-            main_loads = loads(app / executable)
-            if main_loads.count((LC_LOAD_WEAK_DYLIB, PATCH_LOAD)) != 1:
-                raise SystemExit("❌ Swiftgram + Lead: ModClient não possui um único LC_LOAD_WEAK_DYLIB")
-            if sum(name == PATCH_LOAD for _, name in main_loads) != 1:
-                raise SystemExit("❌ Swiftgram + Lead: dependência ModClient duplicada")
-            if main_loads.count((LC_LOAD_WEAK_DYLIB, LEAD_LOAD)) != 1:
-                raise SystemExit("❌ Swiftgram + Lead: load do original ausente/duplicado")
-            if any("LeadPTBR.dylib" in name for _, name in main_loads):
-                raise SystemExit("❌ Swiftgram + Lead: carga antiga de PT-BR encontrada")
-            if any("SwiftgramCrack.dylib" in name or "blatantsPatch.dylib" in name for _, name in main_loads):
-                raise SystemExit("❌ Swiftgram + Lead: patch antigo ou blatant ainda ligado")
-            notification_services = 0
-            nse_lead_load = "@executable_path/../../Frameworks/Lead.dylib"
-            swiftgram_share_fix = any(
-                (framework / framework.name.removesuffix(".framework")).is_file()
-                and b"sgSignalForImageItemProvider" in (framework / framework.name.removesuffix(".framework")).read_bytes()
-                for framework in frameworks.glob("*UIFramework.framework")
-            )
-            for directory in ("PlugIns", "Extensions"):
-                for extension in (app / directory).glob("*.appex"):
-                    ext_info = plistlib.loads((extension / "Info.plist").read_bytes())
-                    ext_name = ext_info.get("CFBundleExecutable")
-                    if not ext_name:
-                        raise SystemExit(f"❌ Swiftgram: CFBundleExecutable ausente em {extension.name}")
-                    ext_loads = loads(extension / ext_name)
-                    if any(Path(name).name in (PATCH_NAME, "LeadPTBR.dylib") for _, name in ext_loads):
-                        raise SystemExit(f"❌ Swiftgram + Lead: ModClient/PT-BR indevido na extensão {extension.name}")
-                    is_nse = ext_info.get("NSExtension", {}).get("NSExtensionPointIdentifier") == "com.apple.usernotifications.service"
-                    is_share = ext_info.get("NSExtension", {}).get("NSExtensionPointIdentifier") == "com.apple.share-services" and swiftgram_share_fix
-                    if is_nse:
-                        notification_services += 1
-                    if is_nse or is_share:
-                        if ext_loads.count((LC_LOAD_WEAK_DYLIB, nse_lead_load)) != 1 or sum(Path(name).name == "Lead.dylib" for _, name in ext_loads) != 1:
-                            raise SystemExit(f"❌ Swiftgram + Lead: carregamento Lead inválido na NSE/share {extension.name}")
-                    elif any(Path(name).name == "Lead.dylib" for _, name in ext_loads):
-                        raise SystemExit(f"❌ Swiftgram + Lead: Lead indevida na extensão reservada ao ZX {extension.name}")
-            if not notification_services:
-                raise SystemExit("❌ Swiftgram + Lead: nenhuma Notification Service Extension encontrada")
-            print("✅ Swiftgram + Lead: ModClient intacto em Frameworks/")
-            print("✅ Swiftgram + Lead: SwiftgramPro apenas no principal; Lead PT-BR intacta")
-            print(f"✅ Swiftgram + Lead: Lead em {notification_services} NSE(s) e share compatível={swiftgram_share_fix}")
-        finally:
-            shutil.rmtree(work, ignore_errors=True)
-        PY
-        mv -f Swiftgram_ModClient_Cyan.ipa Layout_Output.ipa
-        echo "✅ Swiftgram + Lead: Layout_Output.ipa atualizado pelo Cyan"
     - name: Inject with Cyan
       if: ${{ steps.private_input.outputs.processing_route == 'standard' && steps.prepare.outputs.bundle_id != 'com.burbn.instagram' && steps.prepare.outputs.bundle_id != 'com.edsonteco.PocketTerco' && steps.prepare.outputs.zx_compat != 'true' && (steps.prepare.outputs.bundle_id != 'com.zhiliaoapp.musically' || steps.prepare.outputs.addon_name != 'RustTikTok') && (steps.prepare.outputs.addon_name != 'Lead' || (steps.prepare.outputs.bundle_id != 'ph.telegra.Telegraph' && steps.prepare.outputs.bundle_id != 'app.swiftgram.ios')) }}
       env:
@@ -10698,6 +10551,7 @@ jobs:
       run: |
         cp input.ipa Final.ipa
     - name: Private post-processing
+      if: ${{ !(steps.private_input.outputs.processing_route == 'standard' && steps.prepare.outputs.addon_name == 'Lead' && (steps.prepare.outputs.bundle_id == 'ph.telegra.Telegraph' || steps.prepare.outputs.bundle_id == 'app.swiftgram.ios')) }}
       env:
         TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
         TELEGRAM_BOT_CHAT_ID: ${{ secrets.TELEGRAM_BOT_CHAT_ID }}
@@ -10783,7 +10637,7 @@ jobs:
         print('✅ Bazaart: integridade das dylibs e três extensões confirmada')
         PY
     - name: Validate SwiftgramPro V5 + V6-F final layout
-      if: ${{ steps.private_input.outputs.processing_route == 'standard' && steps.prepare.outputs.bundle_id == 'app.swiftgram.ios' }}
+      if: ${{ steps.private_input.outputs.processing_route == 'standard' && steps.prepare.outputs.bundle_id == 'app.swiftgram.ios' && steps.prepare.outputs.addon_name != 'Lead' }}
       env:
         ADDON_NAME: ${{ steps.prepare.outputs.addon_name }}
       run: |
