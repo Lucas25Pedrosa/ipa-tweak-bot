@@ -56,7 +56,23 @@ jobs:
         test -f private-core/scripts/ipapatch_selective.py
         test -f private-core/scripts/validate_lead_layout.py
         test -f private-core/scripts/validate_lead_204_selective.py
-        test -f private-core/addons/telegram/lead/ptbr-2.0.4/Lead.dylib
+        python3 <<'PY'
+        import json
+        from pathlib import Path
+        core = Path("private-core")
+        apps = json.loads((core / "config/addons.json").read_text(encoding="utf-8"))["apps"]
+        for bundle_id in ("ph.telegra.Telegraph", "app.swiftgram.ios"):
+            addons = [a for a in apps[bundle_id]["addons"] if a.get("name") == "Lead"]
+            if len(addons) != 1:
+                raise SystemExit(f"❌ {bundle_id}: esperado um único addon Lead")
+            sources = [Path(f["path"]) for f in addons[0].get("files", [])
+                       if f.get("action") == "inject" and Path(f.get("path", "")).name == "Lead.dylib"]
+            if len(sources) != 1 or sources[0].is_absolute() or ".." in sources[0].parts:
+                raise SystemExit(f"❌ {bundle_id}: caminho da Lead inválido ou ambíguo no addons.json")
+            if not (core / sources[0]).is_file():
+                raise SystemExit(f"❌ {bundle_id}: Lead ausente no Core: {sources[0]}")
+            print(f"✅ {bundle_id}: Lead encontrada no Core: {sources[0]}")
+        PY
         test -f private-core/addons/shared/zx-compat/dylib/zxPluginsInject.dylib
         test -f private-core/addons/shared/zx-compat/framework/CydiaSubstrate.framework.zip
         echo "✅ Bot-Injector-Core acessado com sucesso"
@@ -1948,12 +1964,12 @@ jobs:
             "extensão seguirá para IPA Patch plugins-only"
         )
         PY
-    - name: Inject Lead 2.0.4 PT-BR selective official layout
+    - name: Inject Lead PT-BR selective official layout
       if: ${{ steps.private_input.outputs.processing_route == 'standard' && steps.prepare.outputs.addon_name == 'Lead' && (steps.prepare.outputs.bundle_id == 'ph.telegra.Telegraph' || steps.prepare.outputs.bundle_id == 'app.swiftgram.ios') }}
       env:
         BUNDLE_ID: ${{ steps.prepare.outputs.bundle_id }}
       run: |
-        echo "🧪 Lead 2.0.4 PT-BR: injeção seletiva oficial + IPA Patch nas demais extensões"
+        echo "💉 Lead PT-BR: injeção seletiva oficial + IPA Patch nas demais extensões"
         rm -rf lead_developer_work
         rm -f Layout_Output.ipa
         unzip -q input.ipa -d lead_developer_work
@@ -1987,10 +2003,10 @@ jobs:
         ]
         lead_sources = [p for p in inject_paths if p.name == "Lead.dylib"]
         if len(lead_sources) != 1 or any(p.name == "LeadPTBR.dylib" for p in inject_paths):
-            raise SystemExit("❌ Lead 2.0.4: esperado um único Lead.dylib sem complemento")
+            raise SystemExit("❌ Lead: esperado um único Lead.dylib sem complemento")
         lead_source = lead_sources[0]
         if not lead_source.is_file():
-            raise SystemExit("❌ Lead 2.0.4: biblioteca de origem ausente")
+            raise SystemExit("❌ Lead: biblioteca de origem ausente")
         source_bytes = lead_source.read_bytes()
         source_sha256 = hashlib.sha256(source_bytes).hexdigest()
         selected_addon = json.loads(Path("selected_addon.json").read_text(encoding="utf-8"))
@@ -1998,8 +2014,8 @@ jobs:
         if len(expected_sha256) != 64 or any(ch not in "0123456789abcdef" for ch in expected_sha256):
             raise SystemExit("❌ Lead: SHA-256 aprovado ausente da receita")
         if source_sha256 != expected_sha256:
-            raise SystemExit("❌ Lead 2.0.4: SHA-256 diferente da versão oficial do experimento")
-        print("✅ Binário oficial Lead 2.0.4 validado por SHA-256")
+            raise SystemExit("❌ Lead: SHA-256 diferente do binário aprovado no addons.json")
+        print("✅ Binário Lead PT-BR aprovado validado por SHA-256")
         apps = sorted(PAYLOAD.glob("*.app"))
         if len(apps) != 1:
             raise SystemExit(
@@ -2028,10 +2044,10 @@ jobs:
         frameworks.mkdir(exist_ok=True)
         lead_destination = frameworks / INTERNAL_DYLIB_NAME
         if (frameworks / "LeadPTBR.dylib").exists():
-            raise SystemExit("❌ Lead 2.0.4: IPA de entrada já contém complemento PT-BR antigo")
+            raise SystemExit("❌ Lead: IPA de entrada já contém complemento PT-BR antigo")
         shutil.copy2(lead_source, lead_destination)
         if hashlib.sha256(lead_destination.read_bytes()).hexdigest() != source_sha256:
-            raise SystemExit("❌ Lead 2.0.4: erro na cópia")
+            raise SystemExit("❌ Lead: erro na cópia")
         LC_SEGMENT_64 = 0x19
         LC_LOAD_DYLIB = 0xC
         LC_LOAD_WEAK_DYLIB = 0x80000018
@@ -2287,7 +2303,7 @@ jobs:
                 f"❌ Lead 2.0 principal: {exc}"
             )
         if any("LeadPTBR.dylib" in name for name in linked_dylibs(bytearray(main_executable.read_bytes()))):
-            raise SystemExit("❌ Lead 2.0.4: executável ainda carrega LeadPTBR.dylib antiga")
+            raise SystemExit("❌ Lead: executável ainda carrega LeadPTBR.dylib antiga")
         notification_services = []
         lead_extensions = []
         zx_extensions = []
@@ -2376,7 +2392,7 @@ jobs:
             f"principal + {len(lead_extensions)} extensões Lead (NSE={len(notification_services)}, share-fix={swiftgram_share_fix}); {len(zx_extensions)} extensões ZX"
         )
         print(
-            "✅ Lead 2.0.4 oficial experimental copiado como "
+            "✅ Lead PT-BR aprovada copiada como "
             "Frameworks/Lead.dylib"
         )
         print(
@@ -2398,7 +2414,7 @@ jobs:
           echo "❌ Lead 2.0: Layout_Output.ipa não foi criado"
           exit 1
         fi
-        echo "✅ Lead oficial A/B: Layout_Output.ipa pronto"
+        echo "✅ Lead PT-BR: Layout_Output.ipa pronto"
     - name: Inject Swiftgram ModClient Patch with Cyan
       if: ${{ steps.private_input.outputs.processing_route == 'standard' && steps.prepare.outputs.bundle_id == 'app.swiftgram.ios' && steps.prepare.outputs.addon_name == 'Lead' }}
       run: |
@@ -2435,6 +2451,7 @@ jobs:
         fi
         python <<'PY'
         import hashlib
+        import json
         import plistlib
         import shutil
         import struct
@@ -2489,7 +2506,12 @@ jobs:
             patch = frameworks / PATCH_NAME
             source = Path("addons/swiftgram/dylib") / PATCH_NAME
             lead = frameworks / "Lead.dylib"
-            lead_source = Path("addons/telegram/lead/ptbr-2.0.4/Lead.dylib")
+            selected_addon = json.loads(Path("selected_addon.json").read_text(encoding="utf-8"))
+            lead_sources = [Path(f["path"]) for f in selected_addon.get("files", [])
+                            if f.get("action") == "inject" and Path(f.get("path", "")).name == "Lead.dylib"]
+            if len(lead_sources) != 1 or not lead_sources[0].is_file():
+                raise SystemExit("❌ Swiftgram + Lead: fonte da Lead ausente ou ambígua no addons.json")
+            lead_source = lead_sources[0]
             if not patch.is_file() or (app / PATCH_NAME).exists():
                 raise SystemExit("❌ Swiftgram + Lead: patch deve existir somente em Frameworks/")
             if not lead.is_file() or (frameworks / "LeadPTBR.dylib").exists():
@@ -2538,7 +2560,7 @@ jobs:
             if not notification_services:
                 raise SystemExit("❌ Swiftgram + Lead: nenhuma Notification Service Extension encontrada")
             print("✅ Swiftgram + Lead: ModClient intacto em Frameworks/")
-            print("✅ Swiftgram + Lead: SwiftgramPro apenas no principal; Lead oficial intacta")
+            print("✅ Swiftgram + Lead: SwiftgramPro apenas no principal; Lead PT-BR intacta")
             print(f"✅ Swiftgram + Lead: Lead em {notification_services} NSE(s) e share compatível={swiftgram_share_fix}")
         finally:
             shutil.rmtree(work, ignore_errors=True)
@@ -10882,13 +10904,18 @@ jobs:
                 lead = root + "Frameworks/Lead.dylib"
                 if lead not in names or "@executable_path/Frameworks/Lead.dylib" not in [name for _, name in main_loads]:
                     raise SystemExit("❌ Swiftgram + Lead: biblioteca ou dependência ausente")
-                source_lead = Path("addons/telegram/lead/ptbr-2.0.4/Lead.dylib")
+                selected_addon = json.loads(Path("selected_addon.json").read_text(encoding="utf-8"))
+                lead_sources = [Path(f["path"]) for f in selected_addon.get("files", [])
+                                if f.get("action") == "inject" and Path(f.get("path", "")).name == "Lead.dylib"]
+                if len(lead_sources) != 1 or not lead_sources[0].is_file():
+                    raise SystemExit("❌ Swiftgram + Lead: fonte da Lead ausente ou ambígua no addons.json")
+                source_lead = lead_sources[0]
                 if root + "Frameworks/LeadPTBR.dylib" in names:
                     raise SystemExit("❌ Swiftgram + Lead: complemento PT-BR antigo encontrado")
                 if any("LeadPTBR.dylib" in name for _, name in main_loads):
                     raise SystemExit("❌ Swiftgram + Lead: carga PT-BR antiga encontrada")
                 if hashlib.sha256(z.read(lead)).digest() != hashlib.sha256(source_lead.read_bytes()).digest():
-                    raise SystemExit("❌ Swiftgram + Lead: Lead 2.0.4 PT-BR não corresponde à versão aprovada")
+                    raise SystemExit("❌ Swiftgram + Lead: Lead PT-BR não corresponde à versão aprovada")
         print("✅ Swiftgram: V5 + V6-F aplicados sobre o Final.ipa")
         print("✅ Swiftgram: SwiftgramPro.dylib corresponde à V6-F aprovada")
         print("✅ Swiftgram: ModClient só no principal; Lead na NSE/share e ZX nas demais extensões")
@@ -10901,7 +10928,7 @@ jobs:
           --input Final.ipa \
           --metadata .ipapatch_selective_meta.json \
           --bundle-id "${{ steps.prepare.outputs.bundle_id }}"
-    - name: Validate Lead 2.0.4 PT-BR selective official + ZX layout
+    - name: Validate Lead PT-BR selective official + ZX layout
       if: ${{ steps.private_input.outputs.processing_route == 'standard' && steps.prepare.outputs.addon_name == 'Lead' && (steps.prepare.outputs.bundle_id == 'ph.telegra.Telegraph' || steps.prepare.outputs.bundle_id == 'app.swiftgram.ios') }}
       run: |
         python private-core/scripts/validate_lead_204_selective.py \
