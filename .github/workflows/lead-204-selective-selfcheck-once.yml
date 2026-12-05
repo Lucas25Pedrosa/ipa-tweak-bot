@@ -1,0 +1,121 @@
+name: One-time Lead 2.0.4 Telegram and Swiftgram selective regression
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/lead-204-selective-selfcheck-once.yml
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Lucas25Pedrosa/Bot-Injector-Core
+          ref: main
+          token: ${{ secrets.CORE_REPO_TOKEN }}
+          path: private-core
+          persist-credentials: false
+      - name: Static checks and synthetic extension classification
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m pip install -q pyyaml
+          python3 -m py_compile private-core/scripts/ipapatch_selective.py private-core/scripts/validate_lead_204_selective.py
+          python3 - <<'PY'
+          import hashlib
+          import importlib.util
+          import json
+          import plistlib
+          import re
+          import struct
+          import tempfile
+          from pathlib import Path
+          import yaml
+
+          j=json.loads(Path("private-core/config/addons.json").read_text())
+          source=Path("private-core/addons/telegram/lead/ptbr-2.0.4/Lead.dylib")
+          approved="4201610e7e1e7f5a64fa51e9defbfdd97aa5ff9e4de763d39a02b284b5bfd9c5"
+          assert hashlib.sha256(source.read_bytes()).hexdigest()==approved
+          assert source.stat().st_size==7155440
+          for bundle in ("ph.telegra.Telegraph","app.swiftgram.ios"):
+              addon=next(a for a in j["apps"][bundle]["addons"] if a["name"]=="Lead")
+              assert addon["version"]=="2.0.4-PTBR"
+              assert addon["ipapatch"] is True
+              assert addon["ipapatch_mode"]=="plugins-selective"
+              assert addon["ipapatch_plugins"]["exclude_loaded_dylibs"]==["Lead.dylib"]
+              assert addon["files"][0]["sha256"]==approved
+              assert addon["files"][0]["path"]=="addons/telegram/lead/ptbr-2.0.4/Lead.dylib"
+              assert any(x["path"].endswith("CydiaSubstrate.framework.zip") for x in addon["files"])
+              if bundle=="app.swiftgram.ios":
+                  assert any(x["path"].endswith("SwiftgramPro.dylib") for x in addon["files"])
+              print("✅ Recipe verified:",bundle)
+
+          work=Path(".github/workflows/telegram-inject.yml").read_text()
+          assert len(work.encode("utf-8")) < 500*1024
+          y=yaml.safe_load(work)
+          steps=y["jobs"]["inject"]["steps"]
+          assert "private-core/scripts/validate_lead_204_selective.py" in work
+          assert "@executable_path/Frameworks/Lead.dylib" in work
+          assert "@executable_path/../../Frameworks/Lead.dylib" in work
+          assert "swiftgram_share_fix" in work
+          assert "Lead 2.0.3" not in work
+          assert "6fa3c3d9c501e575ccb971ffadacb754a2870844df27c36bb3e6b71944b7d290" not in work
+          compiled=0
+          for step in steps:
+              run=step.get("run","")
+              name=step.get("name","")
+              if not ("Lead" in name or "Swiftgram" in name or
+                      "addons/telegram/lead/ptbr-2.0.4/Lead.dylib" in run):
+                  continue
+              for m in re.finditer(r"(?ms)^python(?:3)? <<'PY'\n(.*?)^PY$",run):
+                  compile(m.group(1),name,"exec")
+                  compiled+=1
+                  print("✅ Embedded Python:",name)
+          assert compiled>=3, ("too few embedded Python checks",compiled)
+
+          spec=importlib.util.spec_from_file_location("selective","private-core/scripts/ipapatch_selective.py")
+          mod=importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(mod)
+          WEAK=0x80000018
+          def macho(loads):
+              cmds=[]
+              for dependency in loads:
+                  b=dependency.encode()+b"\0"
+                  size=(24+len(b)+7)//8*8
+                  cmds.append(struct.pack("<IIIIII",WEAK,size,24,0,0,0)+b+b"\0"*(size-24-len(b)))
+              commands=b"".join(cmds)
+              return struct.pack("<IiiIIIII",0xFEEDFACF,0x0100000C,0,2,len(cmds),len(commands),0,0)+commands
+          def fixture(root,exts):
+              app=root/"Payload"/"Sample.app"
+              (app/"PlugIns").mkdir(parents=True)
+              for name,kind,lead in exts:
+                  target=app/"PlugIns"/(name+".appex")
+                  target.mkdir()
+                  (target/"Info.plist").write_bytes(plistlib.dumps({
+                      "CFBundleExecutable":"extension",
+                      "NSExtension":{"NSExtensionPointIdentifier":kind},
+                  }))
+                  (target/"extension").write_bytes(macho(["@executable_path/../../Frameworks/Lead.dylib"] if lead else []))
+              return app
+          with tempfile.TemporaryDirectory() as t:
+              a=fixture(Path(t)/"tg",[
+                  ("NSE","com.apple.usernotifications.service",True),
+                  ("Share","com.apple.share-services",False),
+                  ("Widget","com.apple.widgetkit-extension",False),
+              ])
+              _,selected,preserved=mod.resolve_extensions(a,[],[],["Lead.dylib"])
+              assert set(selected)=={"PlugIns/Share.appex","PlugIns/Widget.appex"}
+              assert set(preserved)=={"PlugIns/NSE.appex"}
+              b=fixture(Path(t)/"sg",[
+                  ("NSE","com.apple.usernotifications.service",True),
+                  ("Share","com.apple.share-services",True),
+                  ("Widget","com.apple.widgetkit-extension",False),
+              ])
+              _,selected,preserved=mod.resolve_extensions(b,[],[],["Lead.dylib"])
+              assert set(selected)=={"PlugIns/Widget.appex"}
+              assert set(preserved)=={"PlugIns/NSE.appex","PlugIns/Share.appex"}
+          print("PASS: Telegram and Swiftgram selective Lead/ZX classification")
+          PY
