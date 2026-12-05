@@ -2010,6 +2010,14 @@ jobs:
         source_bytes = lead_source.read_bytes()
         source_sha256 = hashlib.sha256(source_bytes).hexdigest()
         selected_addon = json.loads(Path("selected_addon.json").read_text(encoding="utf-8"))
+        if EXPECTED_BUNDLE_ID == "ph.telegra.Telegraph":
+            files = selected_addon.get("files", [])
+            if len(files) != 1 or files[0].get("action") != "inject" or Path(files[0].get("path", "")).name != "Lead.dylib":
+                raise SystemExit("❌ Telegram Lead 1:1: addons.json deve fornecer somente Lead.dylib")
+            if not selected_addon.get("ipapatch") or selected_addon.get("ipapatch_mode") != "plugins-selective" or selected_addon.get("remove_extensions"):
+                raise SystemExit("❌ Telegram Lead 1:1: esperado IPA Patch seletivo sem remoção de extensões")
+            if selected_addon.get("ipapatch_plugins", {}).get("exclude_loaded_dylibs") != ["Lead.dylib"]:
+                raise SystemExit("❌ Telegram Lead 1:1: exclusão seletiva da Lead ausente ou divergente")
         expected_sha256 = next((str(item.get("sha256", "")).lower() for item in selected_addon.get("files", []) if item.get("action") == "inject" and Path(item.get("path", "")).name == "Lead.dylib"), "")
         if len(expected_sha256) != 64 or any(ch not in "0123456789abcdef" for ch in expected_sha256):
             raise SystemExit("❌ Lead: SHA-256 aprovado ausente da receita")
@@ -2399,9 +2407,11 @@ jobs:
             "✅ Fórmula aplicada: "
             f"{formula_label}"
         )
-        print(
-            "✅ ZX via IPA Patch plugins-selective; Lead.bundle e framework via Core"
-        )
+        print("✅ ZX via IPA Patch plugins-selective nas extensões restantes")
+        if EXPECTED_BUNDLE_ID == "ph.telegra.Telegraph":
+            print("✅ Telegram 1:1: somente Lead.dylib PT-BR + IPA Patch seletivo")
+        else:
+            print("✅ Swiftgram: recursos adicionais conforme addons.json")
         print(
             f"✅ SHA-256 Lead.dylib: {source_sha256}"
         )
@@ -10930,7 +10940,23 @@ jobs:
           --bundle-id "${{ steps.prepare.outputs.bundle_id }}"
     - name: Validate Lead PT-BR selective official + ZX layout
       if: ${{ steps.private_input.outputs.processing_route == 'standard' && steps.prepare.outputs.addon_name == 'Lead' && (steps.prepare.outputs.bundle_id == 'ph.telegra.Telegraph' || steps.prepare.outputs.bundle_id == 'app.swiftgram.ios') }}
+      env:
+        BUNDLE_ID: ${{ steps.prepare.outputs.bundle_id }}
       run: |
+        if [ "$BUNDLE_ID" = "ph.telegra.Telegraph" ]; then
+          python <<'PY'
+        import zipfile
+        from pathlib import PurePosixPath
+        forbidden = {"Lead.bundle", "CydiaSubstrate.framework"}
+        with zipfile.ZipFile("Final.ipa") as archive:
+            extras = sorted({part for name in archive.namelist()
+                             if name.startswith("Payload/")
+                             for part in PurePosixPath(name).parts if part in forbidden})
+        if extras:
+            raise SystemExit("❌ Telegram Lead 1:1: componentes adicionais encontrados: " + ", ".join(extras))
+        print("✅ Telegram Lead 1:1: sem Lead.bundle e CydiaSubstrate.framework no IPA final")
+        PY
+        fi
         python private-core/scripts/validate_lead_204_selective.py \
           --ipa Final.ipa \
           --addon selected_addon.json \
