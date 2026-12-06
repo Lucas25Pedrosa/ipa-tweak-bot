@@ -53,7 +53,6 @@ jobs:
         test -f private-core/scripts/swiftgram_v6.py
         test -f private-core/addons/swiftgram/dylib/SwiftgramPro.dylib
         test -f private-core/addons/swiftgram/lead/dylib/SwiftgramPro.dylib
-        test -f private-core/addons/swiftgram/lead/bundle/Lead.bundle.zip
         test -f private-core/scripts/zx_compat_patch.py
         test -f private-core/scripts/ipapatch_selective.py
         test -f private-core/scripts/validate_lead_layout.py
@@ -2016,10 +2015,7 @@ jobs:
         files = selected_addon.get("files", [])
         expected_files = {("addons/telegram/lead/dylib/Lead.dylib", "inject")}
         if is_swiftgram:
-            expected_files.update({
-                ("addons/swiftgram/lead/dylib/SwiftgramPro.dylib", "inject"),
-                ("addons/swiftgram/lead/bundle/Lead.bundle.zip", "bundle"),
-            })
+            expected_files.add(("addons/swiftgram/lead/dylib/SwiftgramPro.dylib", "inject"))
         if len(files) != len(expected_files) or {(f.get("path"), f.get("action")) for f in files} != expected_files:
             raise SystemExit("❌ Lead 1:1: componentes da receita divergentes")
         if not selected_addon.get("ipapatch") or selected_addon.get("ipapatch_mode") != "plugins-selective" or selected_addon.get("remove_extensions"):
@@ -2034,8 +2030,6 @@ jobs:
             pro_hash = str(pro_entry.get("sha256", "")).lower()
             if pro_source not in inject_paths or not pro_source.is_file() or hashlib.sha256(pro_source.read_bytes()).hexdigest() != pro_hash:
                 raise SystemExit("❌ SwiftgramPro: fonte ou SHA-256 divergente")
-            if not (Path("prepared/bundles/Lead.bundle") / "langs.json").is_file():
-                raise SystemExit("❌ Swiftgram: Lead.bundle ausente ou inválido")
         expected_sha256 = next((str(item.get("sha256", "")).lower() for item in selected_addon.get("files", []) if item.get("action") == "inject" and Path(item.get("path", "")).name == "Lead.dylib"), "")
         if len(expected_sha256) != 64 or any(ch not in "0123456789abcdef" for ch in expected_sha256):
             raise SystemExit("❌ Lead: SHA-256 aprovado ausente da receita")
@@ -2068,6 +2062,12 @@ jobs:
             )
         frameworks = app / "Frameworks"
         frameworks.mkdir(exist_ok=True)
+        for obsolete in list(app.rglob("Lead.bundle")) + list(app.rglob("Lead.bundle.zip")):
+            if obsolete.is_symlink() or obsolete.is_file():
+                obsolete.unlink()
+            elif obsolete.is_dir():
+                shutil.rmtree(obsolete)
+            print(f"✅ Recurso Lead redundante removido: {obsolete.relative_to(app)}")
         lead_destination = frameworks / INTERNAL_DYLIB_NAME
         if (frameworks / "LeadPTBR.dylib").exists():
             raise SystemExit("❌ Lead: IPA de entrada já contém complemento PT-BR antigo")
@@ -2416,7 +2416,7 @@ jobs:
         if EXPECTED_BUNDLE_ID == "ph.telegra.Telegraph":
             print("✅ Telegram 1:1: somente Lead.dylib PT-BR + IPA Patch seletivo")
         else:
-            print("✅ Swiftgram 1:1: Lead weak, SwiftgramPro strong, bundle conforme addons.json")
+            print("✅ Swiftgram: Lead weak, SwiftgramPro strong, traduções nativas sem Lead.bundle")
         print(
             f"✅ SHA-256 Lead.dylib: {source_sha256}"
         )
@@ -10797,20 +10797,18 @@ jobs:
       env:
         BUNDLE_ID: ${{ steps.prepare.outputs.bundle_id }}
       run: |
-        if [ "$BUNDLE_ID" = "ph.telegra.Telegraph" ]; then
-          python <<'PY'
+        python <<'PY'
         import zipfile
         from pathlib import PurePosixPath
-        forbidden = {"Lead.bundle", "CydiaSubstrate.framework"}
+        forbidden = {"Lead.bundle", "Lead.bundle.zip", "CydiaSubstrate.framework"}
         with zipfile.ZipFile("Final.ipa") as archive:
             extras = sorted({part for name in archive.namelist()
                              if name.startswith("Payload/")
                              for part in PurePosixPath(name).parts if part in forbidden})
         if extras:
-            raise SystemExit("❌ Telegram Lead 1:1: componentes adicionais encontrados: " + ", ".join(extras))
-        print("✅ Telegram Lead 1:1: sem Lead.bundle e CydiaSubstrate.framework no IPA final")
+            raise SystemExit("❌ Lead: componentes adicionais encontrados: " + ", ".join(extras))
+        print("✅ Lead: sem Lead.bundle e CydiaSubstrate.framework no IPA final")
         PY
-        fi
         python private-core/scripts/validate_lead_204_selective.py \
           --ipa Final.ipa \
           --addon selected_addon.json \
