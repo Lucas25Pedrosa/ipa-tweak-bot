@@ -9492,7 +9492,7 @@ jobs:
       if: ${{ steps.private_input.outputs.processing_route == 'standard' && steps.prepare.outputs.bundle_id == 'net.whatsapp.WhatsApp' }}
       run: |
         python <<'PY'
-        import plistlib, re, shutil, subprocess, zipfile
+        import hashlib, json, plistlib, re, shutil, subprocess, zipfile
         from pathlib import Path
         from cyan.tbhtypes.executable import Executable
         def ck(x, m):
@@ -9525,10 +9525,28 @@ jobs:
            for n in ('Watusi.dylib','WatusiExt.dylib')),'raiz')
         ck(not any((app/n).exists() or (app/'Frameworks'/n).exists() for n in gone),
            'legado')
-        b=app/'Watusi.bundle'/'Info.plist'; ck(b.is_file(),'Watusi.bundle')
-        bi=info(b)
-        ck(bi.get('CFBundleIdentifier')=='com.fouadraheb.watusi' and
-           str(bi.get('PackageVersion') or '').strip(),'bundle')
+        addon=json.loads(Path('selected_addon.json').read_text(encoding='utf-8'))
+        ck(addon.get('name')=='Watusi','addon selecionado')
+        version=str(addon.get('version') or '').strip()
+        ck(bool(version),'versão no addon')
+        sources=[Path(f['path']) for f in addon.get('files',[])
+                 if f.get('action')=='root' and Path(f.get('path','')).name=='Watusi-Root-Extras.zip']
+        ck(len(sources)==1 and sources[0].is_file(),'ZIP de recursos no Core')
+        bundle=app/'Watusi.bundle'; ck(bundle.is_dir(),'Watusi.bundle')
+        prefix='Watusi.bundle/'
+        expected={}
+        with zipfile.ZipFile(sources[0]) as z:
+            for entry in z.infolist():
+                if entry.is_dir(): continue
+                ck(entry.filename.startswith(prefix),'recurso fora do bundle')
+                name=entry.filename[len(prefix):]
+                ck(bool(name) and name not in expected,'recurso duplicado/inválido')
+                expected[name]=hashlib.sha256(z.read(entry)).hexdigest()
+        ck(bool(expected),'ZIP de recursos vazio')
+        actual={f.relative_to(bundle).as_posix():hashlib.sha256(f.read_bytes()).hexdigest()
+                for f in bundle.rglob('*') if f.is_file()}
+        ck(actual.keys()==expected.keys(),'arquivos do bundle divergentes do Core')
+        ck(actual==expected,'SHA-256 dos recursos divergente do Core')
         removed=('Extensions/AppMigrationExtension.appex',
                  'Extensions/NPCIPaymentsExtension.appex',
                  'Extensions/net.whatsapp.WhatsApp.appexpt','Watch/WhatsAppWatchApp.app')
@@ -9538,6 +9556,8 @@ jobs:
         ck(schemes.count('watusi')==1 and 'DecryptedBy' not in p,'URLs')
         ck(p.get('UISupportsDocumentBrowser') is True and
            p.get('UIRequiredDeviceCapabilities')=={'arm64':True},'plist')
+        ck(addon.get('plist',{}).get('FRSideloadConfig')=='WA-SL' and
+           p.get('FRSideloadConfig')=='WA-SL','FRSideloadConfig')
         ck(not (app/'cyan.entitlements').exists(), 'cyan.entitlements')
         required={'BroadcastUploadExtension.appex','Intents.appex',
                   'NotificationExtension.appex','ServiceExtension.appex',
@@ -9550,7 +9570,7 @@ jobs:
             ck(not any(t in d for d in Executable(str(binary)).get_dependencies()
                 for t in ('Watusi','ContactSync','OnlineNotify','Stalky',
                           'zxPluginsInject.dylib')),ext.name)
-        print('✅ Watusi válido:',bi['PackageVersion'])
+        print('✅ Watusi válido:',version,f'({len(expected)} recursos; SHA-256 OK)')
         PY
     - name: Validate Duolingo MAX layout
       if: ${{ steps.private_input.outputs.processing_route == 'standard' && steps.prepare.outputs.bundle_id == 'com.duolingo.DuolingoMobile' }}
