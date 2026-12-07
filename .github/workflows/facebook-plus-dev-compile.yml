@@ -15,8 +15,9 @@ jobs:
     steps:
       - name: Checkout upstream Facebook Plus at pinned commit
         run: |
-          git clone --quiet https://github.com/shajon-dev/Facebook-Plus.git facebook-plus
+          git clone --quiet --recursive https://github.com/shajon-dev/Facebook-Plus.git facebook-plus
           git -C facebook-plus checkout --detach 1d1a595696734147f985ac10295d2fd6ecf5764d
+          git -C facebook-plus submodule update --init --recursive
           git -C facebook-plus rev-parse HEAD
 
       - name: Install build dependencies
