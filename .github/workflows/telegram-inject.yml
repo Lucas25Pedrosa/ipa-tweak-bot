@@ -4700,7 +4700,7 @@ jobs:
                                 capture_output=True,text=True)
             if sign.returncode: raise SystemExit('❌ Reassinatura: '+sign.stderr)
             print('✅ Watusi: strong loads OK')
-        if bundle_id == "com.facebook.Messenger":
+        if bundle_id == "com.facebook.Messenger" and addon_name == "MSGPlusX":
             messenger_dylibs = [
                 "Sideload Keychain Fix.dylib",
                 "MSGPlusX.dylib",
@@ -8107,7 +8107,7 @@ jobs:
         )
         PY
     - name: Clean Messenger Info.plist
-      if: ${{ steps.private_input.outputs.processing_route == 'standard' && steps.prepare.outputs.bundle_id == 'com.facebook.Messenger' }}
+      if: ${{ steps.private_input.outputs.processing_route == 'standard' && steps.prepare.outputs.bundle_id == 'com.facebook.Messenger' && steps.prepare.outputs.addon_name == 'MSGPlusX' }}
       run: |
         python <<'PY'
         import plistlib
@@ -8288,6 +8288,155 @@ jobs:
             raise SystemExit('❌ Facebook Plus: zxPluginsInject ausente do IPA')
         print('✅ Facebook Plus: 8 extensões ZX + NSE bridge + Safari preservada')
         PY
+    - name: Messenger Plus selective ZX and notification bridge
+      if: ${{ steps.private_input.outputs.processing_route == 'standard' && steps.prepare.outputs.bundle_id == 'com.facebook.Messenger' && steps.prepare.outputs.addon_name == 'Messenger Plus' }}
+      run: |
+        cat > .messenger-plus-layout.py <<'PY'
+        import json, plistlib, runpy, shutil, subprocess, sys, tempfile, zipfile
+        from pathlib import Path
+        from cyan.tbhtypes.executable import Executable
+
+        addon = json.loads(Path('selected_addon.json').read_text(encoding='utf-8'))
+        expected = {'BroadcastUploadExtension', 'SiriExtension', 'LiveActivities',
+                    'ShareExtension', 'UIWidgetExtension'}
+        nse = 'NotificationServiceExtension'
+        main_load = '@rpath/MessengerPlus.dylib'
+        bridge_load = '@executable_path/MSGPNotifyBridge.dylib'
+        zx_load = '@rpath/zxPluginsInject.dylib'
+        weak = 0x80000018
+        cfg = addon.get('zx_compat_extensions', {})
+        if (addon.get('name') != 'Messenger Plus' or addon.get('ipapatch') is not False
+            or addon.get('zx_compat') is not False or addon.get('remove_extensions') is not False
+            or cfg.get('enabled') is not True or cfg.get('mode') != 'selective'
+            or set(cfg.get('include', [])) != expected or set(cfg.get('exclude', [])) != {nse}):
+            raise SystemExit('❌ Messenger Plus: receita híbrida inválida')
+        core = Path('addons/messenger/messenger-plus')
+        specs = addon.get('extension_injections', [])
+        bridge_source = core / 'dylib/MSGPNotifyBridge.dylib'
+        if specs != [{'path': str(bridge_source), 'extension': nse, 'action': 'inject',
+                      'load_command': 'LC_LOAD_WEAK_DYLIB', 'load_path': bridge_load}]:
+            raise SystemExit('❌ Messenger Plus: configuração da bridge inválida')
+        if not bridge_source.is_file():
+            raise SystemExit('❌ Messenger Plus: bridge ausente no Core')
+        patcher = runpy.run_path('private-core/scripts/zx_compat_patch.py')
+
+        def inspect(binary):
+            data = binary.read_bytes()
+            return [patcher['_parse_slice'](data, off, size)
+                    for off, size in patcher['_fat_slices'](data)]
+
+        def verify_loads(binary, required):
+            names = {'MessengerPlus.dylib', 'MSGPNotifyBridge.dylib', 'zxPluginsInject.dylib',
+                     'MSGPlusX.dylib', 'MessengerEnhancements.dylib', 'Sideload Keychain Fix.dylib'}
+            for parsed in inspect(binary):
+                actual = {p: c for p, c in parsed['dylibs'].items() if p.rsplit('/', 1)[-1] in names}
+                if actual != {p: weak for p in required}:
+                    raise SystemExit(f'❌ Messenger Plus: loads inesperados em {binary.name}: {actual}')
+            dependencies = Executable(str(binary)).get_dependencies()
+            if any(dependencies.count(p) != 1 for p in required):
+                raise SystemExit(f'❌ Messenger Plus: load ausente/duplicado em {binary.name}')
+
+        def add_weak(binary, load, extra=None):
+            exe = Executable(str(binary))
+            ent = subprocess.run([str(exe.ldid), '-e', str(binary)], capture_output=True, check=True).stdout
+            patcher['patch_macho'](binary, [load])
+            if extra is not None:
+                subprocess.run([str(exe.ldid), '-S', str(extra)], check=True)
+            with tempfile.TemporaryDirectory() as temp:
+                entpath = Path(temp) / 'entitlements.plist'
+                if ent:
+                    entpath.write_bytes(ent)
+                subprocess.run([str(exe.ldid), '-S'+str(entpath) if ent else '-S', str(binary)], check=True)
+            verify_loads(binary, {load})
+
+        def app_info(archive):
+            with zipfile.ZipFile(archive) as z:
+                paths = [n for n in z.namelist() if n.startswith('Payload/') and n.count('/') == 2
+                         and n.endswith('.app/Info.plist')]
+                if len(paths) != 1:
+                    raise SystemExit('❌ Messenger Plus: IPA de entrada ambíguo')
+                return plistlib.loads(z.read(paths[0]))
+
+        mode = sys.argv[1]
+        with tempfile.TemporaryDirectory(prefix='messenger-plus-') as temp:
+            work = Path(temp)
+            with zipfile.ZipFile('Final.ipa') as z:
+                z.extractall(work)
+            apps = list((work / 'Payload').glob('*.app'))
+            if len(apps) != 1:
+                raise SystemExit('❌ Messenger Plus: app principal inválido')
+            app = apps[0]
+            info = plistlib.loads((app / 'Info.plist').read_bytes())
+            original = app_info('input.ipa')
+            if info.get('CFBundleIdentifier') != 'com.facebook.Messenger' or any(
+                info.get(k) != original.get(k) for k in ('CFBundleIdentifier', 'CFBundleShortVersionString', 'CFBundleVersion')):
+                raise SystemExit('❌ Messenger Plus: identidade/versão/build alterados')
+            main = app / info['CFBundleExecutable']
+            frameworks = app / 'Frameworks'
+            substrate = frameworks / 'CydiaSubstrate.framework/CydiaSubstrate'
+            if not substrate.is_file() or not (frameworks / 'MessengerPlus.dylib').is_file():
+                raise SystemExit('❌ Messenger Plus: Cyan não instalou tweak ou CydiaSubstrate')
+            verify_loads(main, {main_load})
+            bundle = app / 'MessengerPlus.bundle'
+            base = plistlib.loads((bundle / 'Base.lproj/Localizable.strings').read_bytes())
+            pt = plistlib.loads((bundle / 'pt-BR.lproj/Localizable.strings').read_bytes())
+            if not base or set(base) != set(pt):
+                raise SystemExit('❌ Messenger Plus: tradução PT-BR incompleta')
+            # O JSON usa nomes lógicos; os nomes reais das APPEX começam por Messenger.
+            extensions = {}
+            for root in ('PlugIns', 'Extensions'):
+                for ext in (app / root).glob('*.appex'):
+                    name = ext.stem.removeprefix('Messenger')
+                    if name in extensions:
+                        raise SystemExit(f'❌ Messenger Plus: extensão duplicada: {name}')
+                    extensions[name] = ext
+            if set(extensions) != expected | {nse}:
+                raise SystemExit(f'❌ Messenger Plus: extensões incompatíveis: {sorted(extensions)}')
+            bridge = extensions[nse] / bridge_source.name
+            zx = frameworks / 'zxPluginsInject.dylib'
+            zx_source = Path('addons/shared/zx-compat/dylib/zxPluginsInject.dylib')
+            if mode == 'apply':
+                if not zx_source.is_file():
+                    raise SystemExit('❌ Messenger Plus: ZX compartilhado ausente')
+                if zx.exists() and zx.read_bytes() != zx_source.read_bytes():
+                    raise SystemExit('❌ Messenger Plus: ZX conflitante')
+                shutil.copy2(zx_source, zx)
+                shutil.copy2(bridge_source, bridge)
+                for name, ext in sorted(extensions.items()):
+                    ext_info = plistlib.loads((ext / 'Info.plist').read_bytes())
+                    binary = ext / ext_info['CFBundleExecutable']
+                    if name == nse:
+                        add_weak(binary, bridge_load, bridge)
+                    else:
+                        if any('@executable_path/../../Frameworks' not in p['rpaths'] for p in inspect(binary)):
+                            raise SystemExit(f'❌ Messenger Plus: rpath ausente em {name}')
+                        add_weak(binary, zx_load)
+                    print(f'✅ Messenger Plus: {ext.name} configurada')
+                subprocess.run([str(Executable(str(main)).ldid), '-S', str(zx)], check=True)
+            elif mode != 'validate':
+                raise SystemExit('❌ Messenger Plus: modo inválido')
+            if not bridge.is_file() or not zx.is_file():
+                raise SystemExit('❌ Messenger Plus: bridge ou ZX ausente')
+            if list(app.rglob(bridge_source.name)) != [bridge]:
+                raise SystemExit('❌ Messenger Plus: bridge fora da NSE ou duplicada')
+            if list(app.rglob(zx.name)) != [zx]:
+                raise SystemExit('❌ Messenger Plus: ZX duplicado ou fora de Frameworks')
+            for name, ext in sorted(extensions.items()):
+                ext_info = plistlib.loads((ext / 'Info.plist').read_bytes())
+                verify_loads(ext / ext_info['CFBundleExecutable'], {bridge_load if name == nse else zx_load})
+            for name in ('MSGPlusX.dylib', 'MessengerEnhancements.dylib', 'Sideload Keychain Fix.dylib'):
+                if any(app.rglob(name)):
+                    raise SystemExit(f'❌ Messenger Plus: componente antigo indevido: {name}')
+            if mode == 'apply':
+                output = Path('MessengerPlus_Output.ipa')
+                with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED) as z:
+                    for file in work.rglob('*'):
+                        if file.is_file():
+                            z.write(file, file.relative_to(work))
+                output.replace('Final.ipa')
+            print(f'✅ Messenger Plus {addon.get("version")}: {len(pt)} strings PT-BR; bridge NSE; 5 ZX; sem IPA Patch')
+        PY
+        python .messenger-plus-layout.py apply
     - name: Validate zx-compat final layout
       if: ${{ steps.private_input.outputs.processing_route == 'standard' && steps.prepare.outputs.zx_compat == 'true' }}
       env:
@@ -9009,7 +9158,7 @@ jobs:
         shutil.rmtree(work)
         PY
     - name: Validate Messenger MSGPlusX native locale layout
-      if: ${{ steps.private_input.outputs.processing_route == 'standard' && steps.prepare.outputs.bundle_id == 'com.facebook.Messenger' }}
+      if: ${{ steps.private_input.outputs.processing_route == 'standard' && steps.prepare.outputs.bundle_id == 'com.facebook.Messenger' && steps.prepare.outputs.addon_name == 'MSGPlusX' }}
       env:
         APP_VERSION: ${{ steps.prepare.outputs.version || steps.private_input.outputs.version }}
         APP_BUILD: ${{ steps.prepare.outputs.build }}
@@ -11643,6 +11792,10 @@ jobs:
         shutil.rmtree(work)
         shutil.rmtree(clean_work)
         PY
+    - name: Validate Messenger Plus final hybrid layout
+      if: ${{ steps.private_input.outputs.processing_route == 'standard' && steps.prepare.outputs.bundle_id == 'com.facebook.Messenger' && steps.prepare.outputs.addon_name == 'Messenger Plus' }}
+      run: |
+        python .messenger-plus-layout.py validate
     - name: Validate final IPA
       run: |
         if [ ! -f Final.ipa ]; then
