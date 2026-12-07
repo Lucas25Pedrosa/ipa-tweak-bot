@@ -1,0 +1,47 @@
+name: Facebook Plus 1.1.2 DEV build (1d1a595)
+
+on:
+  push:
+    branches:
+      - build/facebookplus-112-1d1a595
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    runs-on: macos-latest
+    timeout-minutes: 50
+    steps:
+      - name: Checkout upstream Facebook Plus at pinned commit
+        run: |
+          git clone --quiet https://github.com/shajon-dev/Facebook-Plus.git facebook-plus
+          git -C facebook-plus checkout --detach 1d1a595696734147f985ac10295d2fd6ecf5764d
+          git -C facebook-plus rev-parse HEAD
+
+      - name: Install build dependencies
+        run: brew install ldid dpkg xz
+
+      - name: Install Theos
+        run: |
+          git clone --quiet --recursive https://github.com/theos/theos.git "$GITHUB_WORKSPACE/theos"
+          echo "THEOS=$GITHUB_WORKSPACE/theos" >> "$GITHUB_ENV"
+
+      - name: Compile rootless package
+        working-directory: facebook-plus
+        run: python3 build.py --rootless --no-ipa
+
+      - name: Verify compilation outputs
+        run: |
+          find facebook-plus/packages -maxdepth 1 -type f -print
+          ls -lh facebook-plus/packages/*
+
+      - name: Upload compiled packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: FacebookPlus-112-DEV-1d1a595
+          path: |
+            facebook-plus/packages/*.deb
+            facebook-plus/packages/*.zip
+          if-no-files-found: error
+          retention-days: 7
