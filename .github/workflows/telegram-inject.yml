@@ -57,6 +57,7 @@ jobs:
         test -f private-core/scripts/ipapatch_selective.py
         test -f private-core/scripts/validate_lead_layout.py
         test -f private-core/scripts/validate_lead_204_selective.py
+        test -f private-core/scripts/validate_facebook_plus.py
         python3 <<'PY'
         import json
         from pathlib import Path
@@ -7735,11 +7736,6 @@ jobs:
                 raise SystemExit("❌ Facebook Plus: bundle ou PT-BR ausente")
             if locale.is_file():
                 shutil.copy2(locale, target)
-            import re
-            raw = target.read_bytes()
-            count = len(plistlib.loads(raw)) if raw.startswith(b"bplist00") else len(re.findall(rb'^\s*"[^"\n]+"\s*=', raw, re.M))
-            if addon["version"] == "1.1.1" and count != 242:
-                raise SystemExit(f"❌ Facebook Plus: esperadas 242 strings PT-BR, há {count}")
             if not (app / "PlugIns/OpenInFacebookSafariExtension.appex/Info.plist").is_file():
                 raise SystemExit("❌ Facebook Plus: extensão Safari não instalada")
             if "fbplus_Facebook-Plus" not in info.get("CFBundleIcons", {}).get("CFBundleAlternateIcons", {}):
@@ -8154,7 +8150,7 @@ jobs:
         print("✅ Chaves de File Sharing removidas")
         print("✅ Messenger seguirá com o idioma nativo do app/iOS")
         PY
-    - name: Facebook Plus ZX Compat on eight original extensions
+    - name: Facebook Plus ZX Compat from addon configuration
       if: ${{ steps.private_input.outputs.processing_route == 'standard' && steps.prepare.outputs.bundle_id == 'com.facebook.Facebook' && steps.prepare.outputs.addon_name == 'Facebook Plus' }}
       run: |
         python <<'PY'
@@ -8167,8 +8163,8 @@ jobs:
             raise SystemExit('❌ Facebook Plus: zx_compat_extensions seletivo não ativado')
         wanted = set(cfg.get('include', []))
         excluded = set(cfg.get('exclude', []))
-        if len(wanted) != 8 or excluded != {'NotificationServiceExtension', 'OpenInFacebookSafariExtension'} or wanted & excluded:
-            raise SystemExit('❌ Facebook Plus: seleção ZX de 8 extensões inválida')
+        if not wanted or wanted & excluded:
+            raise SystemExit('❌ Facebook Plus: seleção ZX inválida')
         work = Path('fbplus_zx_selective_work')
         shutil.rmtree(work, ignore_errors=True)
         with zipfile.ZipFile('Final.ipa') as z:
@@ -8181,8 +8177,12 @@ jobs:
             raise SystemExit('❌ Facebook Plus: Bundle ID incompatível')
         extensions = {p.stem: p for root in ('PlugIns', 'Extensions')
                       for p in (app / root).glob('*.appex')}
-        if set(extensions) != wanted | excluded:
-            raise SystemExit(f'❌ Facebook Plus: extensões inesperadas: {sorted(set(extensions) ^ (wanted | excluded))}')
+        missing = (wanted | excluded) - set(extensions)
+        if missing:
+            raise SystemExit(f'❌ Facebook Plus: extensões configuradas ausentes: {sorted(missing)}')
+        unclassified = set(extensions) - wanted - excluded
+        if unclassified:
+            print(f'⚠️ Facebook Plus: novas extensões preservadas sem ZX: {sorted(unclassified)}')
         framework = app / 'Frameworks'
         substrate = framework / 'CydiaSubstrate.framework/CydiaSubstrate'
         source = Path('addons/shared/zx-compat/dylib/zxPluginsInject.dylib')
@@ -8220,73 +8220,17 @@ jobs:
             ldids.add(str(exe.ldid))
             print(f'✅ Facebook Plus ZX: {name}')
         subprocess.run([ldids.pop(), '-S', str(dest)], check=True)
-        for name in excluded:
+        for name in set(extensions) - wanted:
             ext = extensions[name]
             info = plistlib.loads((ext / 'Info.plist').read_bytes())
             if weak in Executable(str(ext / info['CFBundleExecutable'])).get_dependencies():
-                raise SystemExit(f'❌ Facebook Plus: ZX aplicado à extensão excluída: {name}')
+                raise SystemExit(f'❌ Facebook Plus: ZX aplicado à extensão não selecionada: {name}')
         with zipfile.ZipFile('Final.ipa', 'w', compression=zipfile.ZIP_DEFLATED) as z:
             for file in work.rglob('*'):
                 if file.is_file():
                     z.write(file, file.relative_to(work))
         shutil.rmtree(work)
-        print('✅ Facebook Plus: 8 extensões ZX, NSE bridge e Safari isoladas; sem IPA Patch')
-        PY
-    - name: Validate Facebook Plus final layout (no app-version pin)
-      if: ${{ steps.private_input.outputs.processing_route == 'standard' && steps.prepare.outputs.bundle_id == 'com.facebook.Facebook' && steps.prepare.outputs.addon_name == 'Facebook Plus' }}
-      run: |
-        python <<'PY'
-        import plistlib
-        import zipfile
-        from pathlib import Path
-        from cyan.tbhtypes.executable import Executable
-        work = Path("fbplus_final_check")
-        if work.exists():
-            import shutil
-            shutil.rmtree(work)
-        with zipfile.ZipFile("Final.ipa") as z:
-            z.extractall(work)
-        apps = list((work / "Payload").glob("*.app"))
-        if len(apps) != 1:
-            raise SystemExit("❌ Facebook Plus: app principal inválido")
-        app = apps[0]
-        info = plistlib.loads((app / "Info.plist").read_bytes())
-        if info.get("CFBundleIdentifier") != "com.facebook.Facebook":
-            raise SystemExit("❌ Facebook Plus: Bundle ID alterado")
-        main = app / info["CFBundleExecutable"]
-        if "@rpath/FacebookPlus.dylib" not in Executable(str(main)).get_dependencies():
-            raise SystemExit("❌ Facebook Plus: dylib principal não carregada")
-        ext = app / "PlugIns/NotificationServiceExtension.appex"
-        ext_info = plistlib.loads((ext / "Info.plist").read_bytes())
-        bridge_binary = ext / ext_info["CFBundleExecutable"]
-        load = "@executable_path/FBPNotifyBridge.dylib"
-        if Executable(str(bridge_binary)).get_dependencies().count(load) != 1:
-            raise SystemExit("❌ Facebook Plus: carregamento da bridge inválido")
-        for path in ("Frameworks/FacebookPlus.dylib",
-                     "FacebookPlus.bundle/pt-BR.lproj/Localizable.strings",
-                     "PlugIns/NotificationServiceExtension.appex/FBPNotifyBridge.dylib",
-                     "PlugIns/OpenInFacebookSafariExtension.appex/Info.plist"):
-            if not (app / path).is_file():
-                raise SystemExit(f"❌ Facebook Plus: faltando {path}")
-        if "fbplus_Facebook-Plus" not in info.get("CFBundleIcons", {}).get("CFBundleAlternateIcons", {}):
-            raise SystemExit("❌ Facebook Plus: ícone alternativo não registrado")
-        for name in ("fbplus_Facebook-Plus@2x.png", "fbplus_Facebook-Plus@3x.png",
-                     "fbplus_Facebook-Plus-iPad@2x.png", "fbplus_Facebook-Plus-iPadPro@2x.png"):
-            if not (app / name).is_file():
-                raise SystemExit(f"❌ Facebook Plus: ícone ausente: {name}")
-        import json
-        cfg = json.loads(Path('selected_addon.json').read_text())['zx_compat_extensions']
-        wanted = set(cfg['include'])
-        for name in wanted | set(cfg['exclude']):
-            ext = app / 'PlugIns' / (name + '.appex')
-            e_info = plistlib.loads((ext / 'Info.plist').read_bytes())
-            loads = Executable(str(ext / e_info['CFBundleExecutable'])).get_dependencies()
-            count = loads.count('@rpath/zxPluginsInject.dylib')
-            if count != (1 if name in wanted else 0):
-                raise SystemExit(f'❌ Facebook Plus: carga ZX incorreta em {name}: {count}')
-        if not (app / 'Frameworks/zxPluginsInject.dylib').is_file():
-            raise SystemExit('❌ Facebook Plus: zxPluginsInject ausente do IPA')
-        print('✅ Facebook Plus: 8 extensões ZX + NSE bridge + Safari preservada')
+        print(f'✅ Facebook Plus: {len(wanted)} extensões ZX conforme configuração; sem IPA Patch')
         PY
     - name: Messenger Plus selective ZX and notification bridge
       if: ${{ steps.private_input.outputs.processing_route == 'standard' && steps.prepare.outputs.bundle_id == 'com.facebook.Messenger' && steps.prepare.outputs.addon_name == 'Messenger Plus' }}
@@ -11816,6 +11760,10 @@ jobs:
       if: ${{ steps.private_input.outputs.processing_route == 'standard' && steps.prepare.outputs.bundle_id == 'com.facebook.Messenger' && steps.prepare.outputs.addon_name == 'Messenger Plus' }}
       run: |
         python .messenger-plus-layout.py validate
+    - name: Validate Facebook Plus final layout from Core configuration
+      if: ${{ steps.private_input.outputs.processing_route == 'standard' && steps.prepare.outputs.bundle_id == 'com.facebook.Facebook' && steps.prepare.outputs.addon_name == 'Facebook Plus' }}
+      run: |
+        python private-core/scripts/validate_facebook_plus.py --ipa Final.ipa --config selected_addon.json --core private-core --input-ipa input.ipa
     - name: Validate final IPA
       run: |
         if [ ! -f Final.ipa ]; then
