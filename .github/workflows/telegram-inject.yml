@@ -18,12 +18,82 @@ on:
         default: ""
         type: string
 jobs:
+  route:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    outputs:
+      astral: ${{ steps.manual.outputs.astral || steps.auto.outputs.astral }}
+      source_id: ${{ steps.auto.outputs.source_id }}
+    steps:
+    - name: Respeitar escolha manual
+      id: manual
+      env:
+        ADDON: ${{ inputs.addon }}
+      run: |
+        python3 - <<'PY'
+        import os
+        addon = os.environ["ADDON"].strip().casefold()
+        if addon:
+            with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                print("astral=" + str(addon == "astral").lower(), file=out)
+        PY
+    - name: Obter configuração e leitor do Core
+      if: steps.manual.outputs.astral == ''
+      uses: actions/checkout@v5
+      with:
+        repository: Lucas25Pedrosa/Bot-Injector-Core
+        ref: main
+        token: ${{ secrets.CORE_REPO_TOKEN }}
+        persist-credentials: false
+        sparse-checkout-cone-mode: false
+        sparse-checkout: |
+          /config/addons.json
+          /telegram_download.py
+          /telegram_parallel.py
+    - uses: actions/setup-python@v5
+      if: steps.manual.outputs.astral == ''
+      with:
+        python-version: '3.12'
+    - name: Preparar consulta ao Telegram
+      if: steps.manual.outputs.astral == ''
+      run: python -m pip install 'telethon>=1.36,<2' cryptg
+    - name: Identificar o IPA e consultar o padrão do Discord
+      if: steps.manual.outputs.astral == ''
+      id: auto
+      env:
+        TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+        TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        TELEGRAM_SESSION: ${{ secrets.TELEGRAM_SESSION }}
+        TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
+        INJECTOR_ROUTE_ONLY: '1'
+      run: |
+        python telegram_download.py
+        grep -Eq '^source_id=[0-9]+$' "$GITHUB_OUTPUT"
+    - name: Finalizar notificação do /iniciar
+      if: ${{ failure() && inputs.telegram_message_id != '' && inputs.callback_url != '' }}
+      continue-on-error: true
+      env:
+        CALLBACK_URL: ${{ inputs.callback_url }}
+        TELEGRAM_MESSAGE_ID: ${{ inputs.telegram_message_id }}
+        TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+        JOB_STATUS: ${{ job.status }}
+      run: |
+        curl -fsS -X POST \
+          "${CALLBACK_URL}" \
+          -H "Content-Type: application/json" \
+          -H "X-Telegram-Bot-Token: ${TELEGRAM_BOT_TOKEN}" \
+          --data "{\"telegram_message_id\":\"${TELEGRAM_MESSAGE_ID}\",\"status\":\"${JOB_STATUS}\"}" \
+          >/dev/null
   astral:
-    if: inputs.addon == 'Astral'
+    needs: route
+    if: needs.route.outputs.astral == 'true'
     permissions:
       contents: read
     uses: ./.github/workflows/astral-telegram-direto.yml
     with:
+      source_id: ${{ needs.route.outputs.source_id }}
       telegram_message_id: ${{ inputs.telegram_message_id }}
       callback_url: ${{ inputs.callback_url }}
     secrets:
@@ -36,7 +106,8 @@ jobs:
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_BOT_CHAT_ID: ${{ secrets.TELEGRAM_BOT_CHAT_ID }}
   inject:
-    if: inputs.addon != 'Astral'
+    needs: route
+    if: needs.route.outputs.astral == 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -145,6 +216,7 @@ jobs:
         TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
         TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
         TELEGRAM_BOT_CHAT_ID: ${{ secrets.TELEGRAM_BOT_CHAT_ID }}
+        INJECTOR_SOURCE_ID: ${{ needs.route.outputs.source_id }}
         INJECTOR_START_MESSAGE_ID: ${{ inputs.telegram_message_id }}
         INJECTOR_CALLBACK_URL: ${{ inputs.callback_url }}
         CUSTOM_EMOJIS_FILE: shared-config/custom_emojis.json
