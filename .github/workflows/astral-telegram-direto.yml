@@ -382,7 +382,7 @@ jobs:
     - name: Injetar Astral e gerar IPA completo
       working-directory: source
       run: |
-        cargo astral build-ipa --ipa "$GITHUB_WORKSPACE/input.ipa" \
+        cargo run -p astral-tools -- build-ipa --ipa "$GITHUB_WORKSPACE/input.ipa" \
           --deb "$GITHUB_WORKSPACE/astral.deb" --output "$GITHUB_WORKSPACE/astral.ipa"
     - name: Progresso da injeção - 60%
       continue-on-error: true
