@@ -123,8 +123,19 @@ jobs:
                 print('Vínculo do Astral validado.')
         PY
         python3 validar.py input
+    - name: Definir a versão mais recente do Astral
+      id: astral
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        tag=$(gh release list --repo astral-app/astral --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')
+        test -n "$tag"
+        echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
     - name: Identificar Discord e selecionar o pacote Astral
       id: prepare
+      env:
+        ASTRAL_VERSION: ${{ steps.astral.outputs.version }}
       run: |
         python <<'PY'
         import json, os, plistlib, re, zipfile
@@ -143,7 +154,7 @@ jobs:
         # A versão vem do empacotador homologado, sem reutilizar os arquivos antigos do Core.
         with open(os.environ['GITHUB_OUTPUT'],'a') as out:
             print('app_name=Discord', 'bundle_id='+bundle, 'version='+version,
-                  'addon_name='+addon['name'], 'addon_version=0.26.0', sep='\n',file=out)
+                  'addon_name='+addon['name'], 'addon_version='+os.environ['ASTRAL_VERSION'], sep='\n',file=out)
         PY
     - name: Preparar progresso - injeção
       continue-on-error: true
@@ -343,7 +354,7 @@ jobs:
       uses: actions/checkout@v5
       with:
         repository: astral-app/astral
-        ref: e54356ad8ddebbba0ccfd22030878aa42ed68af7
+        ref: v${{ steps.release.outputs.version }}
         submodules: recursive
         fetch-depth: 0
         path: source
@@ -355,27 +366,6 @@ jobs:
         TELEGRAM_BOT_CHAT_ID: ${{ secrets.TELEGRAM_BOT_CHAT_ID }}
       run: |
         python .update_injection_progress.py 20
-    - name: Excluir a etapa do Phoenix na cópia temporária do empacotador
-      working-directory: source
-      run: |
-        python3 - <<'PY'
-        from pathlib import Path
-        p = Path('crates/devices/src/ipa.rs')
-        s = p.read_text()
-        start = 'fn open_phoenix_access('
-        end = '\npub fn build('
-        call = '    open_phoenix_access(&built)?;\n'
-        if s.count(start)!=1 or s.count(call)!=1 or s.count(end)!=1:
-            raise SystemExit('Estrutura do empacotador mudou. Revise a tag antes de continuar.')
-        i = s.index(start)
-        j = s.index(end,i)
-        if not s[i:j].rstrip().endswith('}') or j > s.index(call):
-            raise SystemExit('Formato inesperado')
-        s = (s[:i]+s[j+1:]).replace(call,'')
-        if any(x in s for x in ('open_phoenix_access','patch_access_gate','phoenix-access')) or 'ipa_inject::inject(' not in s:
-            raise SystemExit('Não foi possível isolar a etapa do Phoenix')
-        p.write_text(s)
-        PY
     - name: Preparar Rust e SDK do iOS
       working-directory: source
       run: |
