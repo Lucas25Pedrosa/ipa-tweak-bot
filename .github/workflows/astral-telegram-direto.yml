@@ -366,6 +366,46 @@ jobs:
         TELEGRAM_BOT_CHAT_ID: ${{ secrets.TELEGRAM_BOT_CHAT_ID }}
       run: |
         python .update_injection_progress.py 20
+    - name: Identificar ambiente do cache Rust
+      id: rust_env
+      working-directory: source
+      shell: bash
+      run: |
+        set -euo pipefail
+        test -s Cargo.lock
+        toolchain=$({ rustc -vV; cargo -V; xcodebuild -version; xcrun --sdk iphoneos --show-sdk-version; } | shasum -a 256 | awk '{print $1}')
+        echo "toolchain=$toolchain" >> "$GITHUB_OUTPUT"
+    - name: Restaurar cache de dependências Rust
+      id: rust_cache
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        # Somente dependências públicas do Cargo e intermediários do compilador.
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          source/target/debug/.fingerprint
+          source/target/debug/build
+          source/target/debug/deps
+          source/target/release/.fingerprint
+          source/target/release/build
+          source/target/release/deps
+          source/target/aarch64-apple-ios/*/.fingerprint
+          source/target/aarch64-apple-ios/*/build
+          source/target/aarch64-apple-ios/*/deps
+        key: astral-rust-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust_env.outputs.toolchain }}-${{ hashFiles('source/Cargo.lock', 'source/.cargo/config.toml') }}
+        restore-keys: |
+          astral-rust-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust_env.outputs.toolchain }}-
+    - name: Registrar resultado do cache Rust
+      env:
+        CACHE_HIT: ${{ steps.rust_cache.outputs.cache-hit }}
+      run: |
+        case "$CACHE_HIT" in
+          true) status="correspondência exata" ;;
+          false) status="cache anterior restaurado por prefixo" ;;
+          *) status="sem cache restaurado" ;;
+        esac
+        echo "Cache Rust — $status" | tee -a "$GITHUB_STEP_SUMMARY"
     - name: Preparar Rust e SDK do iOS
       working-directory: source
       run: |
