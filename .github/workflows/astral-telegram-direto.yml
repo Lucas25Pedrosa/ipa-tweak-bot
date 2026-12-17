@@ -431,6 +431,51 @@ jobs:
         TELEGRAM_BOT_CHAT_ID: ${{ secrets.TELEGRAM_BOT_CHAT_ID }}
       run: |
         python .update_injection_progress.py 60
+    - name: Restaurar versão original do Discord no Info.plist principal
+      env:
+        DISCORD_VERSION: ${{ steps.prepare.outputs.version }}
+      run: |
+        python3 - <<'PY'
+        import os, plistlib, re, subprocess, tempfile, zipfile
+        from pathlib import Path
+
+        ipa = Path('astral.ipa').resolve()
+        version = os.environ['DISCORD_VERSION']
+        key = 'CFBundleShortVersionString'
+        if not version:
+            raise SystemExit('Versão original do Discord indisponível')
+
+        def other_entries(z, main):
+            return [(i.filename, i.CRC, i.file_size, i.external_attr)
+                    for i in z.infolist() if i.filename != main]
+
+        with zipfile.ZipFile(ipa) as z:
+            main, = [p for p in z.namelist() if re.fullmatch(r'Payload/[^/]+\.app/Info\.plist', p)]
+            raw = z.read(main)
+            info = plistlib.loads(raw)
+            if info.get('CFBundleIdentifier') != 'com.hammerandchisel.discord':
+                raise SystemExit('Bundle inesperado')
+            before = other_entries(z, main)
+            mode = (z.getinfo(main).external_attr >> 16) & 0o777
+
+        if info.get(key) != version:
+            info[key] = version
+            fmt = plistlib.FMT_BINARY if raw.startswith(b'bplist') else plistlib.FMT_XML
+            # O zip substitui apenas a entrada indicada, sem extrair os demais arquivos.
+            with tempfile.TemporaryDirectory() as folder:
+                dest = Path(folder) / main
+                dest.parent.mkdir(parents=True)
+                dest.write_bytes(plistlib.dumps(info, fmt=fmt, sort_keys=False))
+                dest.chmod(mode or 0o644)
+                subprocess.run(['/usr/bin/zip', '-q', str(ipa), main], cwd=folder, check=True)
+
+        with zipfile.ZipFile(ipa) as z:
+            if z.namelist().count(main) != 1 or plistlib.loads(z.read(main)) != info:
+                raise SystemExit('Falha ao conferir a versão e os campos do Info.plist')
+            if other_entries(z, main) != before:
+                raise SystemExit('Outras entradas do IPA foram alteradas')
+        print(f'Versão original do Discord confirmada: {version}')
+        PY
     - name: Validar vínculo do Astral no IPA final
       id: check
       run: python3 validar.py output
