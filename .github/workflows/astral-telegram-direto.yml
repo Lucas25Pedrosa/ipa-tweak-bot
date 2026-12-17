@@ -2,6 +2,9 @@ name: Discord Astral | Injector
 'on':
   workflow_call:
     inputs:
+      source_id:
+        type: string
+        default: ''
       telegram_message_id:
         type: string
         default: ''
@@ -70,6 +73,7 @@ jobs:
         TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
         TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
         TELEGRAM_BOT_CHAT_ID: ${{ secrets.TELEGRAM_BOT_CHAT_ID }}
+        INJECTOR_SOURCE_ID: ${{ inputs.source_id }}
         INJECTOR_START_MESSAGE_ID: ${{ inputs.telegram_message_id }}
         INJECTOR_CALLBACK_URL: ${{ inputs.callback_url }}
         CUSTOM_EMOJIS_FILE: shared-config/custom_emojis.json
@@ -139,7 +143,7 @@ jobs:
         # A versão vem do empacotador homologado, sem reutilizar os arquivos antigos do Core.
         with open(os.environ['GITHUB_OUTPUT'],'a') as out:
             print('app_name=Discord', 'bundle_id='+bundle, 'version='+version,
-                  'addon_name='+addon['name'], 'addon_version=0.19.0', sep='\n',file=out)
+                  'addon_name='+addon['name'], 'addon_version=0.26.0', sep='\n',file=out)
         PY
     - name: Preparar progresso - injeção
       continue-on-error: true
@@ -339,7 +343,7 @@ jobs:
       uses: actions/checkout@v5
       with:
         repository: astral-app/astral
-        ref: 33b7bb49b018f874444aa54c9e6f59bd44b41509
+        ref: e54356ad8ddebbba0ccfd22030878aa42ed68af7
         submodules: recursive
         fetch-depth: 0
         path: source
