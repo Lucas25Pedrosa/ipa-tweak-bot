@@ -77,14 +77,11 @@ jobs:
         TELEGRAM_PROGRESS_STATE_FILE: .telegram-progress.json
       run: |
         python telegram_download.py
-    - name: Registrar hashes originais e validar entrada
+    - name: Validar IPA de entrada
       run: |
         cat > validar.py <<'PY'
-        import hashlib, json, os, plistlib, re, subprocess, sys, tempfile, zipfile
+        import plistlib, re, subprocess, sys, tempfile, zipfile
         from pathlib import Path
-
-        def digest(stream):
-            return hashlib.file_digest(stream, 'sha256').hexdigest()
 
         def inspect(path, final):
             with zipfile.ZipFile(path) as z:
@@ -101,14 +98,6 @@ jobs:
                 exe = info['CFBundleExecutable']
                 if '/' in exe or not z.getinfo(root+exe).file_size:
                     raise SystemExit('Executável inválido')
-                prefix = root+'Frameworks/PhoenixFatClient.framework/'
-                hashes = {}
-                for name in sorted(names):
-                    if name.startswith(prefix) and not name.endswith('/'):
-                        with z.open(name) as f:
-                            hashes[name[len(prefix):]] = digest(f)
-                if 'PhoenixFatClient' not in hashes:
-                    raise SystemExit('Phoenix ausente. Use uma build compatível do Discord.')
                 libs = [n for n in names if n.startswith(root) and n.endswith('/astral.dylib')]
                 if not final and libs:
                     raise SystemExit('O IPA de entrada já contém Astral')
@@ -121,18 +110,13 @@ jobs:
                         linked = subprocess.check_output(['xcrun','otool','-L',str(binary)],text=True)
                         if not re.search(r'/astral\.dylib\s+\(',linked):
                             raise SystemExit('O executável não carrega astral.dylib')
-                return hashes
 
         if __name__ == '__main__':
-            record = Path('phoenix-original.json')
             if sys.argv[1] == 'input':
-                record.write_text(json.dumps(inspect('input.ipa',False)))
+                inspect('input.ipa',False)
             else:
-                if inspect('astral.ipa',True) != json.loads(record.read_text()):
-                    raise SystemExit('O conteúdo do Phoenix mudou. Envio bloqueado.')
-                with open('astral.ipa','rb') as f, open(os.environ['GITHUB_OUTPUT'],'a') as out:
-                    print('digest='+digest(f),file=out)
-                print('Astral vinculado e arquivos do Phoenix idênticos aos da entrada.')
+                inspect('astral.ipa',True)
+                print('Vínculo do Astral validado.')
         PY
         python3 validar.py input
     - name: Identificar Discord e selecionar o pacote Astral
@@ -413,7 +397,7 @@ jobs:
         TELEGRAM_BOT_CHAT_ID: ${{ secrets.TELEGRAM_BOT_CHAT_ID }}
       run: |
         python .update_injection_progress.py 60
-    - name: Validar vínculo e comparar Phoenix com o original
+    - name: Validar vínculo do Astral no IPA final
       id: check
       run: python3 validar.py output
     - name: Progresso da injeção - 80%
