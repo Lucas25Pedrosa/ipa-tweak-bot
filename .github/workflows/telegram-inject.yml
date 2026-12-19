@@ -2539,7 +2539,6 @@ jobs:
           -i input.ipa
           -o "$CYAN_OUTPUT"
           -u
-          -w
         )
         CYAN_INJECT_FILES=()
         for FILE in "${INJECT_FILES[@]}"; do
