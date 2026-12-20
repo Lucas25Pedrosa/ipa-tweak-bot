@@ -4,6 +4,10 @@ Camada pública de **orquestração do IPA Injector**. Este repositório contém
 
 A lógica sensível, os tweaks, patches e scripts principais ficam em `Bot-Injector-Core`. Este repositório funciona principalmente como **runner/orquestrador**.
 
+## Como identificar uma execução
+
+Em [Actions](https://github.com/Lucas25Pedrosa/ipa-tweak-bot/actions), confira o arquivo do workflow, a revisão do código e a primeira etapa que falhou. O teste de disponibilidade do runner não valida a entrega no Telegram. Ao relatar uma falha, inclua o ID da execução e a etapa afetada. Remova links temporários, identificadores de conversas e dados de sessão.
+
 ## Arquitetura
 
 ```text
@@ -28,6 +32,8 @@ Telegram
 
 | Arquivo | Função |
 | --- | --- |
+| [`.github/workflows/astral-telegram-direto.yml`](.github/workflows/astral-telegram-direto.yml) | Fluxo dedicado ao Astral, com entrega pelo Telegram. |
+| [`.github/workflows/telegram-inject-rx-formula.yml`](.github/workflows/telegram-inject-rx-formula.yml) | Variante RX Formula, mantida separadamente do fluxo principal. |
 | `.github/workflows/telegram-inject.yml` | Workflow principal do Injector. Baixa o IPA do Telegram, identifica app/addon, aplica injeções e pós-processamentos, valida o IPA final e envia o resultado ao bot. |
 | `.github/workflows/healthcheck.yml` | Teste mínimo para confirmar que o runner do Injector/GitHub Actions está disponível. |
 | `.github/workflows/build-messenger-name-fix.yml` | Workflow auxiliar de compilação/teste para o patch de nome/comportamento do Messenger. |
