@@ -5163,10 +5163,9 @@ jobs:
         shutil.rmtree(work)
         PY
     - name: Shared blatantsPatch layout - supported apps
-      if: ${{ steps.private_input.outputs.processing_route == 'standard' && (steps.prepare.outputs.bundle_id == 'com.readdle.ReaddleDocsIPad' || steps.prepare.outputs.bundle_id == 'com.readdle.PDFExpert5' || steps.prepare.outputs.bundle_id == 'com.duolingo.DuolingoMobile' || steps.prepare.outputs.bundle_id == 'co.bazaart.app' || steps.prepare.outputs.bundle_id == 'com.camerasideas.InstaShot' || steps.prepare.outputs.bundle_id == 'com.picsart.studio' || steps.prepare.outputs.bundle_id == 'com.verycoolapp.mediaconvert' || steps.prepare.outputs.bundle_id == 'com.lightricks.Enlight-Editor' || steps.prepare.outputs.bundle_id == 'com.ilovepdf.www' || steps.prepare.outputs.bundle_id == 'com.outerspaceapps.itranslate' || steps.prepare.outputs.bundle_id == 'com.frontpocketsoftware.happyscale' || steps.prepare.outputs.bundle_id == 'com.iaftt.flightplusfree' || (steps.prepare.outputs.bundle_id == 'com.penguinbit.fastdownload' && steps.prepare.outputs.addon_name == 'fGet Pro')) }}
+      if: ${{ steps.private_input.outputs.processing_route == 'standard' && (steps.prepare.outputs.bundle_id == 'com.readdle.ReaddleDocsIPad' || steps.prepare.outputs.bundle_id == 'com.readdle.PDFExpert5' || steps.prepare.outputs.bundle_id == 'com.duolingo.DuolingoMobile' || steps.prepare.outputs.bundle_id == 'co.bazaart.app' || steps.prepare.outputs.bundle_id == 'com.camerasideas.InstaShot' || steps.prepare.outputs.bundle_id == 'com.picsart.studio' || steps.prepare.outputs.bundle_id == 'com.verycoolapp.mediaconvert' || steps.prepare.outputs.bundle_id == 'com.lightricks.Enlight-Editor' || steps.prepare.outputs.bundle_id == 'com.ilovepdf.www' || steps.prepare.outputs.bundle_id == 'com.outerspaceapps.itranslate' || steps.prepare.outputs.bundle_id == 'com.frontpocketsoftware.happyscale' || steps.prepare.outputs.bundle_id == 'com.iaftt.flightplusfree') }}
       run: |
         python <<'PY'
-        import json
         import plistlib
         import shutil
         import struct
@@ -5176,18 +5175,6 @@ jobs:
         from cyan.tbhtypes.executable import Executable
         from cyan.tbhtypes.main_executable import MainExecutable
         profiles = {
-            "com.penguinbit.fastdownload": {
-                "name": "fGet",
-                "required_paths": (
-                    "Frameworks/fGet.dylib",
-                    "Frameworks/sideloadKeychainfix.dylib",
-                    "Frameworks/blatantsPatch.dylib",
-                ),
-                "expected_extensions": (
-                    "PlugIns/fGetShare.appex",
-                    "PlugIns/fGetWidgetsExtension.appex",
-                ),
-            },
             "com.readdle.ReaddleDocsIPad": {
                 "name": "Documents",
                 "required_paths": (
@@ -5379,25 +5366,6 @@ jobs:
                 app / relative
                 for relative in expected_extensions
             ]
-        if bundle_id == "com.penguinbit.fastdownload":
-            addon = json.loads(Path("selected_addon.json").read_text(encoding="utf-8"))
-            names = ("fGet.dylib", "sideloadKeychainfix.dylib", "blatantsPatch.dylib")
-            base = "addons/fget/dylib/"
-            if addon.get("name") != "fGet Pro" or addon.get("remove_extensions", False) or addon.get("ipapatch", False) or addon.get("zx_compat", False):
-                raise SystemExit("❌ fGet: perfil incompatível")
-            def check_spec(spec, name):
-                return (spec.get("path") == base + name
-                        and spec.get("action") == "inject"
-                        and spec.get("load_command") == "LC_LOAD_WEAK_DYLIB"
-                        and spec.get("load_path") == "@rpath/" + name
-                        and spec.get("destination_path") == "Payload/fGet.app/Frameworks/" + name)
-            files = addon.get("files", [])
-            if len(files) != len(names) or any(sum(check_spec(spec, name) for spec in files) != 1 for name in names):
-                raise SystemExit("❌ fGet: files divergente do perfil esperado")
-            specs = addon.get("extension_injections", [])
-            targets = {"fGetShare", "fGetWidgetsExtension"}
-            if len(specs) != 2 or {spec.get("extension") for spec in specs} != targets or not all(check_spec(spec, "blatantsPatch.dylib") for spec in specs):
-                raise SystemExit("❌ fGet: extension_injections inválido")
         expected_load = "@rpath/blatantsPatch.dylib"
         shared_rpath = "@executable_path/../../Frameworks"
         patched = 0
@@ -5505,42 +5473,13 @@ jobs:
                 )
             current_dependencies = dependencies(executable_path)
             if (
-                bundle_id in ("co.bazaart.app", "com.penguinbit.fastdownload")
+                bundle_id == "co.bazaart.app"
                 and not has_shared_rpath(executable_path)
             ):
                 raise SystemExit(
-                    f"❌ {app_name}: RPATH original da extensão ausente: "
+                    "❌ Bazaart: RPATH original da extensão ausente: "
                     f"{appex.name}"
                 )
-            if bundle_id == "com.penguinbit.fastdownload":
-                forbidden = {"fGet.dylib", "sideloadKeychainfix.dylib"}
-                if any(dep.rsplit("/", 1)[-1] in forbidden for dep in current_dependencies):
-                    raise SystemExit(f"❌ fGet: dylib exclusiva do app principal em {appex.name}")
-                matches = [dep for dep in current_dependencies if dep.rsplit("/", 1)[-1] == "blatantsPatch.dylib"]
-                if matches and matches != [expected_load]:
-                    raise SystemExit(f"❌ fGet: load ambíguo em {appex.name}: {matches}")
-                if not matches:
-                    executable = Executable(str(executable_path))
-                    entitlements = Path(f".fget-{appex.stem}-entitlements.plist")
-                    try:
-                        extracted = subprocess.run([executable.ldid, "-e", str(executable_path)],
-                                                   capture_output=True, check=False).stdout
-                        if extracted:
-                            entitlements.write_bytes(extracted)
-                        executable.remove_signature()
-                        subprocess.run([str(executable.idylib), "--weak", "--inplace", "--all-yes",
-                                        expected_load, str(executable_path)], check=True)
-                        subprocess.run([str(executable.ldid), "-S" + str(entitlements) if extracted else "-S",
-                                        str(executable_path)], check=True)
-                    finally:
-                        entitlements.unlink(missing_ok=True)
-                    patched += 1
-                else:
-                    already_patched += 1
-                if dependencies(executable_path).count(expected_load) != 1 or not has_shared_rpath(executable_path):
-                    raise SystemExit(f"❌ fGet: injeção não persistiu em {appex.name}")
-                print(f"✅ fGet: {appex.name} -> {expected_load}")
-                continue
             if (
                 expected_load in current_dependencies
                 and has_shared_rpath(executable_path)
@@ -11914,78 +11853,6 @@ jobs:
       if: ${{ steps.private_input.outputs.processing_route == 'standard' && steps.prepare.outputs.bundle_id == 'com.facebook.Facebook' && steps.prepare.outputs.addon_name == 'Facebook Plus' }}
       run: |
         python private-core/scripts/validate_facebook_plus.py --ipa Final.ipa --config selected_addon.json --core private-core --input-ipa input.ipa
-    - name: Validate fGet final weak-load layout
-      if: ${{ (steps.prepare.outputs.bundle_id || steps.private_input.outputs.bundle_id) == 'com.penguinbit.fastdownload' }}
-      run: |
-        python <<'PY'
-        import plistlib
-        import struct
-        import zipfile
-        from pathlib import Path
-        BUNDLE_ID = "com.penguinbit.fastdownload"
-        NAMES = {"fGet.dylib", "sideloadKeychainfix.dylib", "blatantsPatch.dylib"}
-        EXT = {"PlugIns/fGetShare.appex", "PlugIns/fGetWidgetsExtension.appex"}
-        WEAK = 0x80000018
-        RPATH = 0x8000001C
-        LOADS = {0xC, 0x18, WEAK, 0x20, 0x8000001F, 0x80000023}
-        def fail(message):
-            raise SystemExit("❌ fGet: " + message)
-        def layout(data):
-            if len(data) < 32 or struct.unpack_from("<I", data)[0] != 0xFEEDFACF:
-                fail("Mach-O 64 bits inválido")
-            count, length = struct.unpack_from("<II", data, 16)
-            off, end, deps, rpaths = 32, 32 + length, [], []
-            if end > len(data): fail("Mach-O truncado")
-            for _ in range(count):
-                if off + 8 > end: fail("load command truncado")
-                cmd, size = struct.unpack_from("<II", data, off)
-                if size < 8 or off + size > end: fail("load command inválido")
-                if cmd in LOADS or cmd == RPATH:
-                    minimum = 12 if cmd == RPATH else 24
-                    if size < minimum: fail("load command sem string")
-                    at = struct.unpack_from("<I", data, off + 8)[0]
-                    if not minimum <= at < size: fail("offset de string inválido")
-                    name = data[off+at:off+size].split(b"\0", 1)[0].decode("utf-8")
-                    if cmd == RPATH: rpaths.append(name)
-                    else: deps.append((name, cmd))
-                off += size
-            if off != end: fail("tamanho dos load commands divergente")
-            return deps, rpaths
-        def check_binary(z, root, expected, required_rpath):
-            info = plistlib.loads(z.read(root + "/Info.plist"))
-            exe = info.get("CFBundleExecutable")
-            if not exe or Path(exe).name != exe: fail("executável inválido: " + root)
-            deps, rpaths = layout(z.read(root + "/" + exe))
-            actual = [(name, cmd) for name, cmd in deps if name.rsplit("/", 1)[-1] in NAMES]
-            wanted = {("@rpath/" + name, WEAK) for name in expected}
-            if len(actual) != len(wanted) or set(actual) != wanted:
-                fail(f"loads incorretos em {exe}: {actual}")
-            if required_rpath not in rpaths: fail("RPATH ausente em " + exe)
-            print(f"✅ fGet: {exe}: {len(actual)} weak load(s) confirmados")
-        def extensions(z, root):
-            return {"/".join(n[len(root)+1:].split("/")[:2]) for n in z.namelist()
-                    if n.startswith(root + "/") and len(n[len(root)+1:].split("/")) >= 3
-                    and n[len(root)+1:].split("/")[0] in ("PlugIns", "Extensions")
-                    and n[len(root)+1:].split("/")[1].endswith(".appex")}
-        with zipfile.ZipFile("Final.ipa") as z:
-            roots = [n[:-len("/Info.plist")] for n in z.namelist()
-                     if n.startswith("Payload/") and n.count("/") == 2 and n.endswith(".app/Info.plist")]
-            if roots != ["Payload/fGet.app"]: fail(f".app inesperado: {roots}")
-            root = roots[0]
-            if plistlib.loads(z.read(root + "/Info.plist")).get("CFBundleIdentifier") != BUNDLE_ID:
-                fail("Bundle ID incorreto")
-            if extensions(z, root) != EXT: fail("extensões ausentes ou inesperadas")
-            entries = z.namelist()
-            for name in NAMES:
-                expected = root + "/Frameworks/" + name
-                locations = [n for n in entries if n.startswith(root + "/") and n.rsplit("/", 1)[-1] == name]
-                if locations != [expected] or not z.getinfo(expected).file_size:
-                    fail(f"dylib ausente, vazia ou duplicada: {name}: {locations}")
-            check_binary(z, root, NAMES, "@executable_path/Frameworks")
-            for ext in sorted(EXT):
-                check_binary(z, root + "/" + ext, {"blatantsPatch.dylib"}, "@executable_path/../../Frameworks")
-        print("✅ fGet: layout final validado (3 dylibs, 2 extensões, 5 weak loads)")
-        PY
     - name: Validate final IPA
       run: |
         if [ ! -f Final.ipa ]; then
