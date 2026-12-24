@@ -5163,7 +5163,7 @@ jobs:
         shutil.rmtree(work)
         PY
     - name: Shared blatantsPatch layout - supported apps
-      if: ${{ steps.private_input.outputs.processing_route == 'standard' && (steps.prepare.outputs.bundle_id == 'com.readdle.ReaddleDocsIPad' || steps.prepare.outputs.bundle_id == 'com.readdle.PDFExpert5' || steps.prepare.outputs.bundle_id == 'com.duolingo.DuolingoMobile' || steps.prepare.outputs.bundle_id == 'co.bazaart.app' || steps.prepare.outputs.bundle_id == 'com.camerasideas.InstaShot' || steps.prepare.outputs.bundle_id == 'com.picsart.studio' || steps.prepare.outputs.bundle_id == 'com.verycoolapp.mediaconvert' || steps.prepare.outputs.bundle_id == 'com.lightricks.Enlight-Editor' || steps.prepare.outputs.bundle_id == 'com.ilovepdf.www' || steps.prepare.outputs.bundle_id == 'com.outerspaceapps.itranslate' || steps.prepare.outputs.bundle_id == 'com.frontpocketsoftware.happyscale' || steps.prepare.outputs.bundle_id == 'com.iaftt.flightplusfree' || (steps.prepare.outputs.bundle_id == 'com.penguinbit.fastdownload' && steps.prepare.outputs.addon_name == 'fGet')) }}
+      if: ${{ steps.private_input.outputs.processing_route == 'standard' && (steps.prepare.outputs.bundle_id == 'com.readdle.ReaddleDocsIPad' || steps.prepare.outputs.bundle_id == 'com.readdle.PDFExpert5' || steps.prepare.outputs.bundle_id == 'com.duolingo.DuolingoMobile' || steps.prepare.outputs.bundle_id == 'co.bazaart.app' || steps.prepare.outputs.bundle_id == 'com.camerasideas.InstaShot' || steps.prepare.outputs.bundle_id == 'com.picsart.studio' || steps.prepare.outputs.bundle_id == 'com.verycoolapp.mediaconvert' || steps.prepare.outputs.bundle_id == 'com.lightricks.Enlight-Editor' || steps.prepare.outputs.bundle_id == 'com.ilovepdf.www' || steps.prepare.outputs.bundle_id == 'com.outerspaceapps.itranslate' || steps.prepare.outputs.bundle_id == 'com.frontpocketsoftware.happyscale' || steps.prepare.outputs.bundle_id == 'com.iaftt.flightplusfree' || (steps.prepare.outputs.bundle_id == 'com.penguinbit.fastdownload' && steps.prepare.outputs.addon_name == 'fGet Pro')) }}
       run: |
         python <<'PY'
         import json
@@ -5383,7 +5383,7 @@ jobs:
             addon = json.loads(Path("selected_addon.json").read_text(encoding="utf-8"))
             names = ("fGet.dylib", "sideloadKeychainfix.dylib", "blatantsPatch.dylib")
             base = "addons/fget/dylib/"
-            if addon.get("name") != "fGet" or addon.get("remove_extensions", False) or addon.get("ipapatch", False) or addon.get("zx_compat", False):
+            if addon.get("name") != "fGet Pro" or addon.get("remove_extensions", False) or addon.get("ipapatch", False) or addon.get("zx_compat", False):
                 raise SystemExit("❌ fGet: perfil incompatível")
             def check_spec(spec, name):
                 return (spec.get("path") == base + name
