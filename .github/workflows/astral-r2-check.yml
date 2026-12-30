@@ -1,4 +1,4 @@
-name: Astral | Testar R2 privado
+name: Astral | Testar disparo remoto
 on:
   push:
     branches: [feat/astral-r2-transfer]
@@ -10,68 +10,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python -m pip install -q 'boto3>=1.37,<2'
-      - name: Testar links assinados, integridade e exclusão
+      - name: Disparar somente o teste de cache e conferir os jobs
         env:
-          ACCOUNT: ${{ secrets.R2_ACCOUNT_ID }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          GH_TOKEN: ${{ secrets.ASTRAL_DISPATCH_TOKEN }}
         run: |
-          python - <<'PY'
-          import os, re, secrets, hashlib, sys, boto3
-          from urllib.request import Request, urlopen
-          from botocore.config import Config
-          from botocore.exceptions import ClientError
-          if not re.fullmatch('[0-9a-fA-F]{32}', os.environ['ACCOUNT']):
-              sys.exit('Conferir R2_ACCOUNT_ID')
-          if not all(os.environ.get(k) for k in ('AWS_ACCESS_KEY_ID','AWS_SECRET_ACCESS_KEY')):
-              sys.exit('Credenciais S3 ausentes')
-          client = boto3.client('s3',region_name='auto',
-              endpoint_url='https://'+os.environ['ACCOUNT']+'.r2.cloudflarestorage.com',
-              config=Config(signature_version='s3v4',request_checksum_calculation='when_required',
-                            response_checksum_validation='when_required'))
-          prefix = 'astral-temp/check-'+secrets.token_hex(16)+'/'
-          objects = [dict(Bucket='injector-temp', Key=prefix+k) for k in ['in.bin','out.bin']]
-          def signed(method,obj):
-              url = client.generate_presigned_url(method,Params=obj,ExpiresIn=300)
-              print('::add-mask::'+url,flush=True)
-              return url
-          def test():
-              data = secrets.token_bytes(4096)
-              try:
-                  client.put_object(**objects[0],Body=data)
-                  with urlopen(signed('get_object',objects[0]),timeout=30) as r:
-                      received = r.read()
-                  if received != data:
-                      sys.exit('Falha na leitura')
-                  output = hashlib.sha256(received).digest()
-                  req = Request(signed('put_object',objects[1]),data=output,method='PUT')
-                  with urlopen(req,timeout=30) as r:
-                      if r.status != 200:
-                          sys.exit('Falha no PUT')
-                  if client.get_object(**objects[1])['Body'].read() != output:
-                      sys.exit('Falha na integridade')
-                  print('GET e PUT assinados e SHA-256 OK')
-              finally:
-                  failed = False
-                  for obj in objects:
-                      try:
-                          client.delete_object(**obj)
-                          client.head_object(**obj)
-                          failed = True
-                      except ClientError as e:
-                          if e.operation_name != 'HeadObject' or e.response['ResponseMetadata']['HTTPStatusCode'] != 404:
-                              failed = True
-                  if failed:
-                      sys.exit('Exclusão não confirmada')
-                  print('Limpeza confirmada')
-          try:
-              test()
-          except ClientError as e:
-              sys.exit(e.operation_name+' '+e.response['Error']['Code'])
-          except Exception as e:
-              sys.exit(type(e).__name__+' '+str(getattr(e,'code','')))
-          PY
+          set -euo pipefail
+          test -n "$GH_TOKEN" || { echo "::error::ASTRAL_DISPATCH_TOKEN ausente"; exit 1; }
+          base=repos/Lucas25Pedrosa/Astral-Injector/actions
+          run_id=$(gh api -H "X-GitHub-Api-Version: 2026-03-10" "$base/workflows/astral-telegram-direto.yml/dispatches" --input - --jq '.workflow_run_id' <<< '{"ref":"main","inputs":{"test_only":"true"}}')
+          [[ "$run_id" =~ ^[0-9]+$ ]]
+          echo "Execução remota $run_id"
+          for i in {1..45}; do
+            sleep 5
+            state=$(gh api "$base/runs/$run_id" --jq '.status')
+            if [[ "$state" == completed ]]; then
+              gh api "$base/runs/$run_id/jobs" | jq -e '[.jobs[] | {name,conclusion}] | . as $jobs | (any(.[]; .name=="cache-test" and .conclusion=="success") and any(.[]; .name=="ipa" and .conclusion=="skipped"))'
+              echo "Cache confirmado, IPA ignorado"
+              exit 0
+            fi
+          done
+          exit 1
