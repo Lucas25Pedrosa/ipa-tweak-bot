@@ -1,4 +1,4 @@
-name: Astral | Testar disparo remoto
+name: Astral | Transferência sintética
 on:
   push:
     branches: [feat/astral-r2-transfer]
@@ -8,25 +8,114 @@ permissions: {}
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 9
     steps:
-      - name: Disparar somente o teste de cache e conferir os jobs
-        env:
-          GH_TOKEN: ${{ secrets.ASTRAL_DISPATCH_TOKEN }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Preparar verificação
         run: |
-          set -euo pipefail
-          test -n "$GH_TOKEN" || { echo "::error::ASTRAL_DISPATCH_TOKEN ausente"; exit 1; }
-          base=repos/Lucas25Pedrosa/Astral-Injector/actions
-          run_id=$(gh api -H "X-GitHub-Api-Version: 2026-03-10" "$base/workflows/astral-telegram-direto.yml/dispatches" --input - --jq '.workflow_run_id' <<< '{"ref":"main","inputs":{"test_only":"true"}}')
-          [[ "$run_id" =~ ^[0-9]+$ ]]
-          echo "Execução remota $run_id"
-          for i in {1..45}; do
-            sleep 5
-            state=$(gh api "$base/runs/$run_id" --jq '.status')
-            if [[ "$state" == completed ]]; then
-              gh api "$base/runs/$run_id/jobs" | jq -e '[.jobs[] | {name,conclusion}] | . as $jobs | (any(.[]; .name=="cache-test" and .conclusion=="success") and any(.[]; .name=="ipa" and .conclusion=="skipped"))'
-              echo "Cache confirmado, IPA ignorado"
-              exit 0
-            fi
-          done
-          exit 1
+          python -m pip install -q 'boto3>=1.37,<2' 'cryptography>=44,<51'
+          cat > bridge.py <<'PY'
+          import hashlib, sys, os, time, json
+          from urllib.request import Request, urlopen
+          from cryptography.fernet import Fernet
+          import boto3
+          from botocore.config import Config
+          
+          env = os.environ
+          bucket = 'injector-temp'
+          prefix = f"astral-temp/{env['GITHUB_RUN_ID']}-{env['GITHUB_RUN_ATTEMPT']}/"
+          src, dst, checksum = [prefix + x for x in ('original.ipa', 'injected.ipa', 'injected.sha256')]
+          s3 = boto3.client('s3', region_name='auto',
+              endpoint_url=f"https://{env['R2_ACCOUNT_ID']}.r2.cloudflarestorage.com",
+              config=Config(signature_version='s3v4', retries={'mode':'standard','max_attempts':5},
+                            request_checksum_calculation='when_required',
+                            response_checksum_validation='when_required'))
+          
+          def digest(path):
+              with open(path,'rb') as f:
+                  return hashlib.file_digest(f,'sha256').hexdigest()
+          
+          def sign(method,key):
+              return s3.generate_presigned_url(method,Params={'Bucket':bucket,'Key':key},ExpiresIn=7200)
+          
+          def github(route, payload=None):
+              req = Request('https://api.github.com/repos/Lucas25Pedrosa/Astral-Injector/actions/'+route,
+                  data=json.dumps(payload).encode() if payload else None, headers={
+                  'Authorization':'Bearer '+env['ASTRAL_DISPATCH_TOKEN'],
+                  'X-GitHub-Api-Version':'2026-03-10','Content-Type':'application/json'})
+              with urlopen(req, timeout=30) as r:
+                  return json.load(r)
+          
+          def run():
+              cipher = Fernet(env['TRANSFER_KEY'])
+              with open('input.ipa','rb') as f:
+                  s3.put_object(Bucket=bucket,Key=src,Body=f)
+              job = dict(version=env['VERSION'], sha=digest('input.ipa'),get=sign('get_object',src),
+                         put=sign('put_object',dst),sum=sign('put_object',checksum))
+              ticket = cipher.encrypt(json.dumps(job).encode()).decode()
+              result = github('workflows/astral-telegram-direto.yml/dispatches',
+                              dict(ref='test/astral-r2-roundtrip',inputs=dict(version=job['version'],ticket=ticket)))
+              route = 'runs/'+str(int(result['workflow_run_id']))
+              print('Astral:',route,flush=True)
+              deadline = time.monotonic()+5*60
+              while time.monotonic()<deadline:
+                  time.sleep(5)
+                  try:
+                      info = github(route)
+                  except (OSError, ValueError):
+                      continue
+                  if info['status']=='completed':
+                      if info['conclusion']!='success':
+                          sys.exit('Astral não concluiu com sucesso')
+                      break
+              else:
+                  try:
+                      github(route+'/cancel',{})
+                  except (OSError,ValueError):
+                      pass
+                  sys.exit('Tempo de espera do Astral excedido')
+              expected = s3.get_object(Bucket=bucket,Key=checksum)['Body'].read(65)
+              s3.download_file(bucket,dst,'astral.ipa')
+              if digest('astral.ipa').encode()!=expected:
+                  sys.exit('SHA-256 do IPA final divergente')
+          
+          if sys.argv[1]=='clean':
+              failed = []
+              for key in (src,dst,checksum):
+                  try:
+                      s3.delete_object(Bucket=bucket,Key=key)
+                  except Exception:
+                      failed.append(key)
+              if failed:
+                  sys.exit('Falha na limpeza R2: '+str(failed))
+              if s3.list_objects_v2(Bucket=bucket,Prefix=prefix)['KeyCount']:
+                  sys.exit('Limpeza incompleta')
+              print('Limpeza confirmada')
+          else:
+              sample = os.urandom(1048576)
+              with open('input.ipa','wb') as f:
+                  f.write(sample)
+              run()
+              with open('astral.ipa','rb') as f:
+                  if f.read()!=sample[::-1]:
+                      sys.exit('Resultado incorreto')
+              print('Ida e volta OK')
+          PY
+      - name: Validar amostra de 1 MiB
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          TRANSFER_KEY: ${{ secrets.ASTRAL_TRANSFER_KEY }}
+          ASTRAL_DISPATCH_TOKEN: ${{ secrets.ASTRAL_DISPATCH_TOKEN }}
+          VERSION: '0.0.0'
+        run: python bridge.py run
+      - name: Excluir e conferir
+        if: always()
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: python bridge.py clean
