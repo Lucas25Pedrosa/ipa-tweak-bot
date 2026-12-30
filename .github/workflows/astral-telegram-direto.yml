@@ -375,6 +375,7 @@ jobs:
         cat > "$RUNNER_TEMP/bridge.py" <<'PY'
         import hashlib, sys, os, time, json
         from urllib.request import Request, urlopen
+        from urllib.error import HTTPError
         from cryptography.fernet import Fernet
         import boto3
         from botocore.config import Config
@@ -416,12 +417,27 @@ jobs:
             route = 'runs/'+str(int(result['workflow_run_id']))
             print('Astral:',route,flush=True)
             deadline = time.monotonic()+105*60
+            # Não repetir o disparo. Em falhas transitórias, espaçar apenas as consultas.
+            delay = 5
             while time.monotonic()<deadline:
-                time.sleep(20)
+                time.sleep(min(delay, max(0, deadline-time.monotonic())))
                 try:
                     info = github(route)
-                except (OSError, ValueError):
+                except HTTPError as exc:
+                    delay = min(60, delay*2)
+                    retry = exc.headers.get('Retry-After', '')
+                    if retry.isdigit():
+                        delay = max(delay, int(retry))
+                    reset = exc.headers.get('X-RateLimit-Reset', '')
+                    if exc.headers.get('X-RateLimit-Remaining') == '0' and reset.isdigit():
+                        delay = max(delay, int(reset)-int(time.time())+1)
+                    if exc.code in (403, 429):
+                        delay = max(delay, 60)
                     continue
+                except (OSError, ValueError):
+                    delay = min(60, delay*2)
+                    continue
+                delay = 5 if info['status']=='in_progress' else 10
                 if info['status']=='completed':
                     if info['conclusion']!='success':
                         sys.exit('Astral não concluiu com sucesso')
