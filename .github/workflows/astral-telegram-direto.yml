@@ -28,12 +28,22 @@ name: Discord Astral | Injector
         required: true
       TELEGRAM_BOT_CHAT_ID:
         required: true
+      R2_ACCOUNT_ID:
+        required: true
+      R2_ACCESS_KEY_ID:
+        required: true
+      R2_SECRET_ACCESS_KEY:
+        required: true
+      ASTRAL_DISPATCH_TOKEN:
+        required: true
+      ASTRAL_TRANSFER_KEY:
+        required: true
 permissions:
   contents: read
 jobs:
   ipa:
     runs-on: macos-latest
-    timeout-minutes: 120
+    timeout-minutes: 165
     steps:
     - name: Checkout private core
       uses: actions/checkout@v5
@@ -355,10 +365,90 @@ jobs:
       with:
         repository: astral-app/astral
         ref: v${{ steps.release.outputs.version }}
-        submodules: recursive
-        fetch-depth: 0
+        sparse-checkout-cone-mode: false
+        sparse-checkout: /crates/devices/src/ipa.rs
         path: source
         persist-credentials: false
+    - name: Preparar transferência R2
+      run: |
+        python -m pip install 'boto3>=1.37,<2' 'cryptography>=44,<51'
+        cat > "$RUNNER_TEMP/bridge.py" <<'PY'
+        import hashlib, sys, os, time, json
+        from urllib.request import Request, urlopen
+        from cryptography.fernet import Fernet
+        import boto3
+        from botocore.config import Config
+
+        env = os.environ
+        bucket = 'injector-temp'
+        prefix = f"astral-temp/{env['GITHUB_RUN_ID']}-{env['GITHUB_RUN_ATTEMPT']}/"
+        src, dst, checksum = [prefix + x for x in ('original.ipa', 'injected.ipa', 'injected.sha256')]
+        s3 = boto3.client('s3', region_name='auto',
+            endpoint_url=f"https://{env['R2_ACCOUNT_ID']}.r2.cloudflarestorage.com",
+            config=Config(signature_version='s3v4', retries={'mode':'standard','max_attempts':5},
+                          request_checksum_calculation='when_required',
+                          response_checksum_validation='when_required'))
+
+        def digest(path):
+            with open(path,'rb') as f:
+                return hashlib.file_digest(f,'sha256').hexdigest()
+
+        def sign(method,key):
+            return s3.generate_presigned_url(method,Params={'Bucket':bucket,'Key':key},ExpiresIn=7200)
+
+        def github(route, payload=None):
+            req = Request('https://api.github.com/repos/Lucas25Pedrosa/Astral-Injector/actions/'+route,
+                data=json.dumps(payload).encode() if payload else None, headers={
+                'Authorization':'Bearer '+env['ASTRAL_DISPATCH_TOKEN'],
+                'X-GitHub-Api-Version':'2026-03-10','Content-Type':'application/json'})
+            with urlopen(req, timeout=30) as r:
+                return json.load(r)
+
+        def run():
+            cipher = Fernet(env['TRANSFER_KEY'])
+            with open('input.ipa','rb') as f:
+                s3.put_object(Bucket=bucket,Key=src,Body=f)
+            job = dict(version=env['VERSION'], sha=digest('input.ipa'),get=sign('get_object',src),
+                       put=sign('put_object',dst),sum=sign('put_object',checksum))
+            ticket = cipher.encrypt(json.dumps(job).encode()).decode()
+            result = github('workflows/astral-telegram-direto.yml/dispatches',
+                            dict(ref='main',inputs=dict(version=job['version'],ticket=ticket)))
+            route = 'runs/'+str(int(result['workflow_run_id']))
+            print('Astral:',route,flush=True)
+            deadline = time.monotonic()+105*60
+            while time.monotonic()<deadline:
+                time.sleep(20)
+                try:
+                    info = github(route)
+                except (OSError, ValueError):
+                    continue
+                if info['status']=='completed':
+                    if info['conclusion']!='success':
+                        sys.exit('Astral não concluiu com sucesso')
+                    break
+            else:
+                try:
+                    github(route+'/cancel',{})
+                except (OSError,ValueError):
+                    pass
+                sys.exit('Tempo de espera do Astral excedido')
+            expected = s3.get_object(Bucket=bucket,Key=checksum)['Body'].read(65)
+            s3.download_file(bucket,dst,'astral.ipa')
+            if digest('astral.ipa').encode()!=expected:
+                sys.exit('SHA-256 do IPA final divergente')
+
+        if sys.argv[1]=='clean':
+            failed = []
+            for key in (src,dst,checksum):
+                try:
+                    s3.delete_object(Bucket=bucket,Key=key)
+                except Exception:
+                    failed.append(key)
+            if failed:
+                sys.exit('Falha na limpeza R2: '+str(failed))
+        else:
+            run()
+        PY
     - name: Progresso da injeção - 20%
       continue-on-error: true
       env:
@@ -366,24 +456,16 @@ jobs:
         TELEGRAM_BOT_CHAT_ID: ${{ secrets.TELEGRAM_BOT_CHAT_ID }}
       run: |
         python .update_injection_progress.py 20
-    - name: Preparar Rust e SDK do iOS
-      working-directory: source
-      run: |
-        xcrun --sdk iphoneos --show-sdk-path
-        rustup target add aarch64-apple-ios
-        cargo install cargo-auditable --locked
-    - name: Progresso da injeção - 40%
-      continue-on-error: true
+    - name: Enviar ao Astral e recuperar IPA verificado
+      id: remote
       env:
-        TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-        TELEGRAM_BOT_CHAT_ID: ${{ secrets.TELEGRAM_BOT_CHAT_ID }}
-      run: |
-        python .update_injection_progress.py 40
-    - name: Injetar Astral e gerar IPA completo
-      working-directory: source
-      run: |
-        cargo run -p astral-tools -- build-ipa --ipa "$GITHUB_WORKSPACE/input.ipa" \
-          --deb "$GITHUB_WORKSPACE/astral.deb" --output "$GITHUB_WORKSPACE/astral.ipa"
+        R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+        AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+        AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        TRANSFER_KEY: ${{ secrets.ASTRAL_TRANSFER_KEY }}
+        ASTRAL_DISPATCH_TOKEN: ${{ secrets.ASTRAL_DISPATCH_TOKEN }}
+        VERSION: ${{ steps.release.outputs.version }}
+      run: python "$RUNNER_TEMP/bridge.py" run
     - name: Progresso da injeção - 60%
       continue-on-error: true
       env:
@@ -520,6 +602,13 @@ jobs:
         TELEGRAM_PROGRESS_STATE_FILE: .telegram-progress.json
       run: |
         python telegram_send.py
+    - name: Remover IPAs e checksum temporários do R2
+      if: always() && steps.remote.outcome != 'skipped' && steps.remote.outcome != ''
+      env:
+        R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+        AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+        AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      run: python "$RUNNER_TEMP/bridge.py" clean
     - name: Finalizar notificação do /iniciar
       if: ${{ always() && inputs.telegram_message_id != '' && inputs.callback_url != '' }}
       continue-on-error: true
