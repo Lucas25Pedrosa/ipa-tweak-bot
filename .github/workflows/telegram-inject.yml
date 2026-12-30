@@ -105,6 +105,11 @@ jobs:
       TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_BOT_CHAT_ID: ${{ secrets.TELEGRAM_BOT_CHAT_ID }}
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      ASTRAL_DISPATCH_TOKEN: ${{ secrets.ASTRAL_DISPATCH_TOKEN }}
+      ASTRAL_TRANSFER_KEY: ${{ secrets.ASTRAL_TRANSFER_KEY }}
   inject:
     needs: route
     if: needs.route.outputs.astral == 'false'
