@@ -1,0 +1,74 @@
+name: Astral | Verificar migração via Telegram
+on:
+  push:
+    branches: [test/astral-telegram-migration]
+    paths: ['.github/workflows/verify-astral-migration.yml']
+permissions:
+  contents: read
+jobs:
+  route:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    outputs:
+      source_id: ${{ steps.auto.outputs.source_id }}
+    steps:
+    - name: Obter configuração e leitor do Core
+      uses: actions/checkout@v5
+      with:
+        repository: Lucas25Pedrosa/Bot-Injector-Core
+        ref: main
+        token: ${{ secrets.CORE_REPO_TOKEN }}
+        persist-credentials: false
+        sparse-checkout-cone-mode: false
+        sparse-checkout: |
+          /config/addons.json
+          /telegram_download.py
+          /telegram_parallel.py
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - name: Preparar consulta ao Telegram
+      run: python -m pip install 'telethon>=1.36,<2' cryptg
+    - name: Identificar o IPA e consultar o padrão do Discord
+      id: auto
+      env:
+        TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+        TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        TELEGRAM_SESSION: ${{ secrets.TELEGRAM_SESSION }}
+        TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
+        INJECTOR_ROUTE_ONLY: '1'
+      run: |
+        python - <<'PY'
+        from pathlib import Path
+        p = Path('telegram_download.py')
+        code = p.read_text()
+        marker = '        if os.environ.get("INJECTOR_ROUTE_ONLY") == "1":'
+        assert code.count(marker)==1
+        guard = "        name = filename.casefold()\n        if 'discord' not in name or any(label in name for label in ('astral','phoenix','unbound','bunny','revenge','enmity','modded','tweaked')):\n            continue\n"
+        p.write_text(code.replace(marker,guard+marker))
+        PY
+        python telegram_download.py > "$RUNNER_TEMP/route.log" 2>&1 || { echo "::error::Não foi possível localizar um IPA base do Discord no canal"; exit 1; }
+        grep -Eq '^source_id=[0-9]+$' "$GITHUB_OUTPUT"
+
+  astral:
+    needs: route
+    if: needs.route.outputs.source_id != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/astral-telegram-direto.yml
+    with:
+      source_id: ${{ needs.route.outputs.source_id }}
+    secrets:
+      CORE_REPO_TOKEN: ${{ secrets.CORE_REPO_TOKEN }}
+      SHARED_CONFIG_TOKEN: ${{ secrets.SHARED_CONFIG_TOKEN }}
+      TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+      TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+      TELEGRAM_SESSION: ${{ secrets.TELEGRAM_SESSION }}
+      TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_BOT_CHAT_ID: ${{ secrets.TELEGRAM_BOT_CHAT_ID }}
+      R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      ASTRAL_DISPATCH_TOKEN: ${{ secrets.ASTRAL_DISPATCH_TOKEN }}
+      ASTRAL_TRANSFER_KEY: ${{ secrets.ASTRAL_TRANSFER_KEY }}
