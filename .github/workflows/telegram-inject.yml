@@ -7694,7 +7694,6 @@ jobs:
             required_main = {
                 "@rpath/SwiftgramPro.dylib",
                 "@rpath/iQTele.dylib",
-                "@rpath/iQSwiftEnhancer.dylib",
                 "@rpath/sideloadFixerLol.dylib",
                 "@rpath/iqKeepDeleted.dylib",
                 "@rpath/zxPluginsInject.dylib",
