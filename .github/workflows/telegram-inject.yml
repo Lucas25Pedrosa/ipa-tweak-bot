@@ -3969,7 +3969,6 @@ jobs:
             "iQTele": {
                 "frameworks": {
                     "iQTele.dylib",
-                    "iQTeleEnhancer.dylib",
                     "sideloadFixerLol.dylib",
                     "iqKeepDeleted.dylib",
                 },
@@ -4143,12 +4142,12 @@ jobs:
             )
             if notification_service is None:
                 raise SystemExit(
-                    "❌ iQTele 1.6: NotificationServiceExtensionv1 ausente"
+                    "❌ iQTele: NotificationServiceExtensionv1 ausente"
                 )
             keep_deleted_source = frameworks / "iqKeepDeleted.dylib"
             if not keep_deleted_source.is_file():
                 raise SystemExit(
-                    "❌ iQTele 1.6: Frameworks/iqKeepDeleted.dylib ausente"
+                    "❌ iQTele: Frameworks/iqKeepDeleted.dylib ausente"
                 )
             keep_deleted_local = (
                 notification_service / "iqKeepDeleted.dylib"
@@ -4162,7 +4161,7 @@ jobs:
                 ),
             )
             print(
-                "✅ iQTele 1.6: iqKeepDeleted duplicado na "
+                "✅ iQTele: iqKeepDeleted duplicado na "
                 "NotificationServiceExtensionv1"
             )
         zx_source = Path(
@@ -8620,7 +8619,6 @@ jobs:
             "iQTele": {
                 "framework_files": {
                     "iQTele.dylib",
-                    "iQTeleEnhancer.dylib",
                     "sideloadFixerLol.dylib",
                     "iqKeepDeleted.dylib",
                     "zxPluginsInject.dylib",
@@ -8631,7 +8629,6 @@ jobs:
                     "@rpath/iqKeepDeleted.dylib",
                     "@rpath/zxPluginsInject.dylib",
                     "@rpath/iQTele.dylib",
-                    "@rpath/iQTeleEnhancer.dylib",
                 },
                 "extension_loads": {
                     "@rpath/zxPluginsInject.dylib",
@@ -8673,6 +8670,7 @@ jobs:
                     "@rpath/iqAppGroupBridge.dylib",
                     "@rpath/Mx.dylib",
                     "@executable_path/iQTele.dylib",
+                    "@rpath/iQTeleEnhancer.dylib",
                     "@executable_path/iQTeleEnhancer.dylib",
                     "@executable_path/Prism.dylib",
                     "@executable_path/iqKeepDeleted.dylib",
@@ -9092,7 +9090,7 @@ jobs:
                 if extension.stem == "NotificationServiceExtensionv1":
                     if not local_keep_deleted.is_file():
                         raise SystemExit(
-                            "❌ iQTele 1.6: iqKeepDeleted local ausente em "
+                            "❌ iQTele: iqKeepDeleted local ausente em "
                             "NotificationServiceExtensionv1"
                         )
                     validate_dynamic_sha(
@@ -9105,7 +9103,7 @@ jobs:
                     )
                 elif local_keep_deleted.exists():
                     raise SystemExit(
-                        "❌ iQTele 1.6: iqKeepDeleted local apareceu na "
+                        "❌ iQTele: iqKeepDeleted local apareceu na "
                         f"extensão incorreta {extension.name}"
                     )
         if BUNDLE_ID == "com.facebook.Facebook":
@@ -9162,7 +9160,7 @@ jobs:
             and ADDON_NAME == "iQTele"
         ):
             print(
-                "✅ iQTele 1.6 + iQTeleEnhancer validados por SHA dinâmico"
+                "✅ iQTele validado por SHA dinâmico"
             )
         print(
             f"✅ zx-compat final validado: {BUNDLE_ID}"
